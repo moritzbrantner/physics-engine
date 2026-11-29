@@ -34,6 +34,15 @@ pub struct TriangleMeshStats {
 #[derive(Clone, Debug)]
 pub(super) struct TriangleMesh {
     pub prepared: Arc<PreparedTriangleMesh3>,
+    pub topology: Arc<Topology>,
+}
+
+impl TriangleMesh {
+    #[cfg(feature = "checkpoints")]
+    pub(super) fn new(prepared: Arc<PreparedTriangleMesh3>) -> Self {
+        let topology = Arc::new(Topology::new(prepared.data()));
+        Self { prepared, topology }
+    }
 }
 
 /// A mesh prepared once ([`Self::new`], its local BVH build) and admitted into any number of
@@ -42,6 +51,7 @@ pub(super) struct TriangleMesh {
 #[derive(Clone, Debug)]
 pub struct PreparedTriangleMesh {
     prepared: Arc<PreparedTriangleMesh3>,
+    topology: Arc<Topology>,
     centre: V,
     half_extents: V,
 }
@@ -91,6 +101,7 @@ impl PreparedTriangleMesh {
             prepared.data().triangles.len() as u64,
         );
         Ok(Self {
+            topology: Arc::new(Topology::new(prepared.data())),
             prepared: Arc::new(prepared),
             centre,
             half_extents,
@@ -210,10 +221,13 @@ impl World {
             return Err(Error::InvalidInput);
         };
         let stats = self.triangle_mesh(mesh).preparation();
+        let topology = self.triangle_meshes[mesh.0 as usize]
+            .as_ref()
+            .map_or(0, |m| m.topology.bytes());
         Ok(TriangleMeshStats {
             triangles: stats.triangles_prepared,
             nodes: stats.nodes_prepared,
-            retained_bytes: stats.retained_bytes,
+            retained_bytes: stats.retained_bytes + topology,
         })
     }
     pub(super) fn mesh_shape_hit(
@@ -333,6 +347,7 @@ impl World {
         );
         self.triangle_meshes.push(Some(TriangleMesh {
             prepared: prepared.prepared.clone(),
+            topology: prepared.topology.clone(),
         }));
         let mut body = Body::new(
             Shape::TriangleMesh {
@@ -354,5 +369,200 @@ impl World {
             .as_ref()
             .expect("a live mesh body has prepared geometry")
             .prepared
+    }
+}
+
+/// Which triangles meet at each vertex, with vertices at the same local position welded, so a
+/// contact at a shared edge or vertex finds every face that meets there (#603).
+#[derive(Debug)]
+pub(super) struct Topology {
+    /// Welded vertex of each input vertex.
+    weld: Vec<u32>,
+    /// `incident[offsets[w]..offsets[w + 1]]`: triangles touching welded vertex `w`, ascending.
+    offsets: Vec<u32>,
+    incident: Vec<u32>,
+}
+
+impl Topology {
+    fn new(data: &TriangleMeshData3) -> Self {
+        let vertices = &data.vertices;
+        let mut order: Vec<u32> = (0..vertices.len() as u32).collect();
+        order.sort_by(|&a, &b| {
+            let (p, q) = (vertices[a as usize], vertices[b as usize]);
+            p[0].total_cmp(&q[0])
+                .then(p[1].total_cmp(&q[1]))
+                .then(p[2].total_cmp(&q[2]))
+                .then(a.cmp(&b))
+        });
+        let mut weld = vec![0; vertices.len()];
+        let mut welded = 0;
+        for (k, &v) in order.iter().enumerate() {
+            if k > 0 && vertices[v as usize] != vertices[order[k - 1] as usize] {
+                welded += 1;
+            }
+            weld[v as usize] = welded;
+        }
+        let mut offsets = vec![0u32; welded as usize + 2];
+        for t in &data.triangles {
+            for &v in t {
+                offsets[weld[v as usize] as usize + 1] += 1;
+            }
+        }
+        for w in 1..offsets.len() {
+            offsets[w] += offsets[w - 1];
+        }
+        let mut fill = offsets.clone();
+        let mut incident = vec![0; data.triangles.len() * 3];
+        for (i, t) in data.triangles.iter().enumerate() {
+            for &v in t {
+                let slot = &mut fill[weld[v as usize] as usize];
+                incident[*slot as usize] = i as u32;
+                *slot += 1;
+            }
+        }
+        Self {
+            weld,
+            offsets,
+            incident,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        size_of::<u32>() * (self.weld.len() + self.offsets.len() + self.incident.len())
+    }
+
+    fn around(&self, vertex: u32) -> &[u32] {
+        let w = self.weld[vertex as usize] as usize;
+        &self.incident[self.offsets[w] as usize..self.offsets[w + 1] as usize]
+    }
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Squared distance from `p` to triangle `abc` (Ericson's closest point by Voronoi region).
+fn distance_squared(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> f64 {
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let near = |q: [f64; 3]| {
+        let d = sub(p, q);
+        dot(d, d)
+    };
+    let along =
+        |o: [f64; 3], e: [f64; 3], t: f64| [o[0] + e[0] * t, o[1] + e[1] * t, o[2] + e[2] * t];
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return near(a);
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return near(b);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return near(along(a, ab, d1 / (d1 - d3)));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return near(c);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return near(along(a, ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return near(along(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    near([
+        a[0] + ab[0] * v + ac[0] * w,
+        a[1] + ab[1] * v + ac[1] * w,
+        a[2] + ab[2] * v + ac[2] * w,
+    ])
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+impl World {
+    /// Whether a contact `hit` on a triangle mesh touches walkable ground: its triangle, or at a
+    /// shared edge or vertex any face meeting there, faces up by at least `min_up` on the side
+    /// the contact faces. A point or ridge whose faces are all steeper, such as a stake's tip,
+    /// is not, though its contact normal points straight up (#603). Hits on other shapes pass.
+    pub(super) fn mesh_feature_walkable(&self, hit: &super::QueryHit, min_up: Real) -> bool {
+        let Some((body, mesh, triangle)) = self.mesh_hit(hit) else {
+            return true;
+        };
+        let data = mesh.prepared.data();
+        let side = [hit.normal.0, hit.normal.1, hit.normal.2].map(f64::from);
+        let min_up = f64::from(min_up);
+        let corners = |t: u32| data.triangles[t as usize].map(|v| data.vertices[v as usize]);
+        let faces_up = |t: u32| {
+            let [a, b, c] = corners(t);
+            let n = cross(sub(b, a), sub(c, a));
+            let up = if dot(n, side) < 0.0 { -n[1] } else { n[1] };
+            up >= min_up * dot(n, n).sqrt()
+        };
+        if faces_up(triangle) {
+            return true;
+        }
+        // The faces meeting at the contact: those of the triangle's vertices' fans within a
+        // millimetre (or the contact point's rounding) of it.
+        let target = hit.target_point;
+        let point = local([target.0, target.1, target.2].map(f64::from), body.position);
+        let magnitude = target
+            .abs()
+            .max_component()
+            .max(body.position.abs().max_component());
+        let reach = (1e-3 * f64::from(self.scene.length_unit))
+            .max(f64::from(magnitude) * 16.0 * f64::from(Real::EPSILON));
+        data.triangles[triangle as usize].iter().any(|&v| {
+            mesh.topology.around(v).iter().any(|&t| {
+                t != triangle && faces_up(t) && distance_squared(point, corners(t)) <= reach * reach
+            })
+        })
+    }
+}
+
+impl World {
+    /// The mesh body, its geometry and the triangle a query hit touched, for a mesh hit.
+    fn mesh_hit(&self, hit: &super::QueryHit) -> Option<(&Body, &TriangleMesh, u32)> {
+        let Some(super::RayFeature::TriangleMeshTriangle(triangle)) = hit.feature else {
+            return None;
+        };
+        let body = &self.bodies[self.index(hit.body).ok()?];
+        let Shape::TriangleMesh { mesh, .. } = body.shape else {
+            return None;
+        };
+        let mesh = self.triangle_meshes[mesh.0 as usize].as_ref()?;
+        Some((body, mesh, triangle))
+    }
+
+    /// The unit normal of the mesh triangle a query hit touched, on the contact's side.
+    pub(super) fn mesh_face_normal(&self, hit: &super::QueryHit) -> Option<V> {
+        let (_, mesh, triangle) = self.mesh_hit(hit)?;
+        let data = mesh.prepared.data();
+        let [a, b, c] = data.triangles[triangle as usize].map(|v| data.vertices[v as usize]);
+        let n = cross(sub(b, a), sub(c, a));
+        let side = [hit.normal.0, hit.normal.1, hit.normal.2].map(f64::from);
+        let sign = if dot(n, side) < 0.0 { -1.0 } else { 1.0 } / dot(n, n).sqrt();
+        Some(V(
+            primitive::nearest(n[0] * sign),
+            primitive::nearest(n[1] * sign),
+            primitive::nearest(n[2] * sign),
+        ))
     }
 }
