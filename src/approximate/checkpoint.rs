@@ -375,8 +375,8 @@ impl Checkpoint {
             .map(|data| {
                 data.map(|data| {
                     geometry_kernels::triangle_mesh::PreparedTriangleMesh3::try_new(data)
-                        .map(|prepared| super::triangle_mesh::TriangleMesh {
-                            prepared: std::sync::Arc::new(prepared),
+                        .map(|prepared| {
+                            super::triangle_mesh::TriangleMesh::new(std::sync::Arc::new(prepared))
                         })
                         .map_err(|_| CheckpointError::InvalidData)
                 })

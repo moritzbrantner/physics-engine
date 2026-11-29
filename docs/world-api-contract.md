@@ -293,7 +293,14 @@ direction) faces up at all, a step's rounded edge beside the character included;
 by `grounded` and tested (one overlap query) only off walkable support. This depends on geometry alone, so a world rebuilt from game state
 behaves the same. On a walkable slope a move never slips downhill unless its horizontal intent
 leads downhill, as Rapier's non-slip slopes: a slide that would point down the slope keeps only
-its part along the slope's contour. Zero desired motion never moves a character;
+its part along the slope's contour. A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
+stake's tip, is no walkable support though its contact normal points up (#603): a character on
+it is not grounded, does not snap to it and is not held there by the non-slip rule, and the
+descent it blocks runs off it (down the touched face, or along the ridge two such points make,
+when exactly balanced). Mesh contacts at edges and vertices with a walkable face (ledge and stair
+edges, triangulated floors) support as before; heightfields and primitives are unchanged. This
+diverges from Rapier, which perches. `World::walkable_support(&QueryHit, max_slope)` applies the
+same test to a consumer's own support cast. Zero desired motion never moves a character;
 penetration is resolved first and reported as `depenetration`, apart from `translation`.
 `CharacterMove::exclude: Option<BodyId>` names one body the move ignores entirely, as
 `QueryFilter::exclude` does for a query (one id comparison per candidate, no group storage):

@@ -384,6 +384,10 @@ const EMBEDDED_NUDGE: Real = 1e-4;
 /// Contact normals within about 5 degrees of the motion count as head-on.
 const HEAD_ON_COS: Real = 0.996;
 
+/// Horizontal part of unit contact normals below which points with no walkable face hold a
+/// character exactly balanced, so it runs off along their ridge or down a face instead (#603).
+const PERCH_LEAN: Real = 1e-3;
+
 impl CharacterSettings {
     pub(super) fn valid(&self) -> bool {
         self.offset.is_finite()
@@ -418,6 +422,15 @@ impl World {
             snap_to_ground: metres.snap_to_ground.map(|s| s * unit),
             ..metres
         }
+    }
+
+    /// Whether a query `hit` is walkable support for a slope limit of `max_slope` radians from
+    /// up, as a character move's grounded test judges it: its contact normal faces up within
+    /// the limit and, on a triangle mesh, so does some face at the touched point, so a stake's
+    /// tip is no ground (#603). For consumers' own support casts.
+    pub fn walkable_support(&self, hit: &QueryHit, max_slope: Real) -> bool {
+        let min_up = libm::cosf(max_slope);
+        hit.normal.dot(V::Y) >= min_up && self.mesh_feature_walkable(hit, min_up)
     }
 
     /// Makes an existing upright capsule body a kinematic character.
@@ -857,7 +870,8 @@ impl World {
     }
 
     /// The nearest static surface below `pose` within `reach` that a downward cast runs into
-    /// and whose normal points up by at least `min_up`. Too-steep surfaces met first (a steep
+    /// and whose normal points up by at least `min_up` on a walkable feature (a mesh point or
+    /// ridge whose faces are all too steep is none, #603). Too-steep surfaces met first (a steep
     /// ramp's face at its foot) are passed over, as Rapier's consumers recast past them, so the
     /// floor beneath still supports the character (#395).
     fn support_hit(
@@ -874,6 +888,7 @@ impl World {
             (h.starts_overlapping || h.normal.dot(displacement) < 0.0)
                 && h.normal.dot(V::Y) >= min_up
                 && self.index(h.body).is_ok_and(|i| is_static(&self.bodies[i]))
+                && self.mesh_feature_walkable(h, min_up)
         }))
     }
 
@@ -1068,6 +1083,11 @@ impl World {
         // The surface the slide last met: the next cast leans off it by the nudge.
         let mut leaving = V::ZERO;
         let mut crossed_support = false;
+        // Points with no walkable face the slide met (#603): the first one's contact normal and
+        // touched face, the sum of their contact normals and the ridge two of them make.
+        let mut perch: Option<(V, V)> = None;
+        let mut lean = V::ZERO;
+        let mut ridge = V::ZERO;
         for _ in 0..s.max_slides {
             let length = remaining.length();
             if length <= s.offset * 1e-3 {
@@ -1117,6 +1137,28 @@ impl World {
                 translation += remaining;
                 break;
             }
+            // A mesh point or ridge whose faces are all too steep (a stake's tip) is no ground,
+            // though its contact normal faces up: the character slips off it (#603).
+            let mut walkable = normal.dot(up) >= min_up;
+            if walkable
+                && !planar
+                && !self.mesh_feature_walkable(&hit, min_up)
+                && let Some(face) = self.mesh_face_normal(&hit)
+            {
+                walkable = false;
+                match perch {
+                    None => perch = Some((normal, face)),
+                    Some((first, _)) if ridge == V::ZERO => {
+                        let crest = first.cross(normal);
+                        let crest = V(crest.0, 0.0, crest.2);
+                        if crest.length() > PERCH_LEAN {
+                            ridge = crest;
+                        }
+                    }
+                    Some(_) => {}
+                }
+                lean += V(normal.0, 0.0, normal.2);
+            }
             result.contacts += 1;
             leaving = normal;
             if s.embedded == Embedded::Stay && hit.separation + s.offset < 0.0 {
@@ -1157,7 +1199,7 @@ impl World {
             // the slope keeps only its part along the slope's contour.
             let tangent = rest - normal * rest.dot(normal);
             let rest = if !planar
-                && normal.dot(up) >= min_up
+                && walkable
                 && tangent.dot(up) < 0.0
                 && V(desired.0, 0.0, desired.2).dot(normal) <= 0.0
             {
@@ -1174,7 +1216,7 @@ impl World {
             remaining = flat(rest - normal * rest.dot(normal));
             // A slope too steep to walk is a wall: the slide keeps no motion up along it
             // unless the intent itself rises (as Rapier's `max_slope_climb_angle`).
-            if !planar && normal.dot(up) < min_up && desired.dot(up) <= 0.0 {
+            if !planar && !walkable && desired.dot(up) <= 0.0 {
                 let uphill = up - normal * normal.dot(up);
                 if uphill != V::ZERO && remaining.dot(uphill) > 0.0 {
                     let uphill = uphill.unit();
@@ -1226,6 +1268,35 @@ impl World {
                     if side != V::ZERO {
                         remaining = side.unit() * blocked + V(0.0, remaining.1, 0.0);
                     }
+                }
+            }
+        }
+
+        // Balanced on points with no walkable face (#603), the descent they block runs off
+        // them, as a body balanced on a point falls off it: away from the points as their
+        // contacts lean, along the ridge two of them make when exactly between them, or down the
+        // touched face when exactly over one.
+        if let Some((_, face)) = perch {
+            let blocked = (desired - translation).dot(-up);
+            let moved = V(translation.0, 0.0, translation.2).length();
+            if blocked > s.offset * 1e-3 && moved <= blocked * 0.1 {
+                let lean = V(lean.0, 0.0, lean.2);
+                let direction = if lean.length() > PERCH_LEAN {
+                    lean
+                } else if ridge != V::ZERO {
+                    if ridge.dot(face) < 0.0 { -ridge } else { ridge }
+                } else {
+                    V(face.0, 0.0, face.2)
+                };
+                if direction != V::ZERO {
+                    let escape = direction.unit() * blocked;
+                    let travel = match self.offset_hit(id, pose, escape, s.offset, hits)? {
+                        Some(hit) if hit.fraction * blocked <= s.offset * 1e-2 => 0.0,
+                        Some(hit) => hit.fraction.min(1.0),
+                        None => 1.0,
+                    };
+                    pose.position += escape * travel;
+                    translation += escape * travel;
                 }
             }
         }
