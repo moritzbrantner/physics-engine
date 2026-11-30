@@ -25,7 +25,7 @@ jobs:
       actions: read
       contents: read
       packages: read
-    uses: moritzbrantner/reusable-workflows/.github/workflows/build-artifact.yml@868e68239874e91319c17c7031b233a9b0603a23 # main
+    uses: moritzbrantner/reusable-workflows/.github/workflows/build-artifact.yml@6f1a1fdc0e700b1d417e0c5f23cd73c4e9118f27 # main
     with:
       source_sha: ${{ github.event.workflow_run.head_sha || github.sha }}
       artifact_key: physics-engine-pages-v1
@@ -44,7 +44,7 @@ jobs:
       pages: write
       id-token: write
       packages: read
-    uses: moritzbrantner/reusable-workflows/.github/workflows/deploy-pages.yml@868e68239874e91319c17c7031b233a9b0603a23 # main
+    uses: moritzbrantner/reusable-workflows/.github/workflows/deploy-pages.yml@6f1a1fdc0e700b1d417e0c5f23cd73c4e9118f27 # main
     with:
       node_version: ""
       bun_version: ""
