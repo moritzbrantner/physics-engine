@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "allocator-api2"
-version = "0.2.21"
+version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "approx"
@@ -19,9 +19,9 @@ dependencies = [
 
 [[package]]
 name = "arrayvec"
-version = "0.7.8"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "autocfg"
@@ -47,7 +47,7 @@ dependencies = [
 [[package]]
 name = "bvh-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#ec7553a177c498db5da19d848c32500ed6f8316b"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#38dd3f942f3684e183fd5f82d288b127d6dfc624"
 dependencies = [
  "spatial-kernels",
 ]
@@ -134,7 +134,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "geometry-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#ec7553a177c498db5da19d848c32500ed6f8316b"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#38dd3f942f3684e183fd5f82d288b127d6dfc624"
 dependencies = [
  "spatial-kernels",
 ]
@@ -608,7 +608,7 @@ dependencies = [
 [[package]]
 name = "spatial-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#ec7553a177c498db5da19d848c32500ed6f8316b"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#38dd3f942f3684e183fd5f82d288b127d6dfc624"
 
 [[package]]
 name = "stable_deref_trait"
