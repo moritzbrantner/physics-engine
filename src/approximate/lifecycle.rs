@@ -285,10 +285,13 @@ impl World {
         let removed = self.bodies[i].clone();
         self.static_changed(&removed);
         self.elevated_bodies -= usize::from(removed.additional_solver_iterations > 0);
+        // Prepared geometry goes with its body (#614); ids stay, so checkpoints keep their slots.
         match removed.shape {
             Shape::HalfSpace => self.halfspaces.retain(|&h| h != id),
             Shape::TriangleMesh { mesh, .. } => self.triangle_meshes[mesh.0 as usize] = None,
             Shape::ConvexHull { hull, .. } => self.hulls[hull.0 as usize] = None,
+            Shape::Heightfield { terrain, .. } => self.terrains[terrain.0 as usize].prepared = None,
+            Shape::Compound(_) => self.compounds[id.slot() as usize] = None,
             _ => {}
         }
         self.bodies[i].id = BodyId::NONE;
