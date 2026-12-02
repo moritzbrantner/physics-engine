@@ -788,8 +788,10 @@ impl World {
             ..QueryFilter::default()
         };
         let cast = ShapeCast::new(pose, displacement);
-        let also = self.characters.exclude(id);
-        self.shape_query(pose, Some(cast), filter, also, hits, true)
+        let asker = super::query::Asker::Character {
+            also: self.characters.exclude(id),
+        };
+        self.shape_query(pose, Some(cast), filter, asker, hits, true)
             .map_err(|failure| match failure.reason {
                 super::QueryFailureReason::Search { body, reason } => {
                     Error::CollisionSearchFailed {
@@ -931,8 +933,10 @@ impl World {
             exclude: Some(id),
             ..QueryFilter::default()
         };
-        let also = self.characters.exclude(id);
-        self.shape_query(pose, None, filter, also, hits, true)
+        let asker = super::query::Asker::Character {
+            also: self.characters.exclude(id),
+        };
+        self.shape_query(pose, None, filter, asker, hits, true)
             .map_err(|_| Error::InvalidInput)?;
         Ok(())
     }

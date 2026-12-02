@@ -235,6 +235,7 @@ impl World {
         target: &Body,
         query: &Body,
         cast: Option<super::ShapeCast>,
+        asker: super::query::Asker,
         stats: &mut super::QueryStats,
     ) -> Result<Option<super::QueryHit>, SweepFailure> {
         let Shape::TriangleMesh { mesh, .. } = target.shape else {
@@ -274,10 +275,20 @@ impl World {
                         cast.displacement.2,
                     ]
                     .map(f64::from);
-                    prepared
+                    let swept = prepared
                         .capsule_sweep_counted(p, q, r, d, cast.max_iterations, &mut work)?
-                        .map(|hit| (primitive::toward_zero(hit.fraction), hit.contact))
-                        .or(initial.map(|c| (0.0, c)))
+                        .map(|hit| (primitive::toward_zero(hit.fraction), hit.contact));
+                    // The sweep ignores a starting touch the motion leaves or follows. A public
+                    // cast still reports it at fraction 0 (#615): only a triangle the motion runs
+                    // into at once, the most head-on, replaces the deepest initial contact.
+                    match (swept, asker) {
+                        (Some((fraction, _)), super::query::Asker::Public)
+                            if fraction != 0.0 && initial.is_some() =>
+                        {
+                            initial.map(|c| (0.0, c))
+                        }
+                        _ => swept.or(initial.map(|c| (0.0, c))),
+                    }
                 }
                 _ => initial.map(|c| (0.0, c)),
             };

@@ -582,3 +582,132 @@ fn transient_rigid_mesh_calls_restore_physics_and_pending_events() {
         assert_eq!(restored.body_count(), static_count);
     }
 }
+
+/// One closed box mesh, x -1..1, y 0..5, z -5..5 (12 triangles), as in #615.
+fn box_mesh_world(storage: BodyStorage) -> World {
+    use physics_engine::approximate::{Material, TriangleMeshDesc};
+    let mut w = World::new(Config {
+        body_storage: storage,
+        ..Config::default()
+    })
+    .unwrap();
+    let (lo, hi) = ([-1.0f32, 0.0, -5.0], [1.0f32, 5.0, 5.0]);
+    let corner = |i: usize| {
+        V(
+            if i & 1 == 0 { lo[0] } else { hi[0] },
+            if i & 2 == 0 { lo[1] } else { hi[1] },
+            if i & 4 == 0 { lo[2] } else { hi[2] },
+        )
+    };
+    let triangles = vec![
+        [0, 1, 3],
+        [0, 3, 2],
+        [4, 6, 7],
+        [4, 7, 5],
+        [0, 4, 5],
+        [0, 5, 1],
+        [2, 3, 7],
+        [2, 7, 6],
+        [0, 2, 6],
+        [0, 6, 4],
+        [1, 5, 7],
+        [1, 7, 3],
+    ];
+    w.add_triangle_mesh(
+        TriangleMeshDesc {
+            position: V::ZERO,
+            vertices: (0..8).map(corner).collect(),
+            triangles,
+            material: Material::default(),
+        },
+        Some(1),
+    )
+    .unwrap();
+    w
+}
+
+/// #615: a capsule cast that starts inside a mesh wall reports that overlap at fraction 0, however
+/// long the cast and wherever it would touch the mesh again later.
+#[test]
+fn long_capsule_cast_reports_its_initial_mesh_overlap() {
+    let w = box_mesh_world(BodyStorage::Ordered);
+    let pose = QueryPose::new(Shape::capsule(0.55, 0.35), V(0.0, 3.0, 5.30));
+    let mut hits = Vec::new();
+    for d in [0.001f32, 0.1, 1.0, 8.0, 40.0] {
+        w.cast_shape(
+            ShapeCast::new(pose, V(0.0, -d, 0.0)),
+            QueryFilter::default(),
+            &mut hits,
+        )
+        .unwrap();
+        let hit = hits[0];
+        assert_eq!(hits.len(), 1, "{d}: {hits:?}");
+        assert_eq!(hit.fraction, 0.0, "{d}: {hit:?}");
+        assert!(hit.starts_overlapping, "{d}: {hit:?}");
+        assert!((hit.separation + 0.05).abs() < 1e-4, "{d}: {hit:?}");
+        assert!(hit.normal.2 > 0.999, "{d}: {hit:?}");
+        assert!(
+            matches!(hit.feature, Some(RayFeature::TriangleMeshTriangle(2 | 3))),
+            "{d}: {hit:?}"
+        );
+    }
+}
+
+/// Every start depth, direction and cast length reports the initial overlap at fraction 0, the
+/// same in both storage modes; a start just clear of the wall still sweeps to a later hit.
+#[test]
+fn initial_mesh_overlap_wins_over_later_hits_for_every_depth_and_length() {
+    let directions = [
+        V(0.0, -1.0, 0.0),
+        V(0.0, 1.0, 0.0),
+        V(1.0, 0.0, 0.0),
+        V(-1.0, 0.0, 0.0),
+        V(0.0, 0.0, 1.0),
+        V(0.6, -0.8, 0.0),
+        V(0.0, -0.8, -0.6),
+    ];
+    let mut reference = Vec::new();
+    for storage in [BodyStorage::Ordered, BodyStorage::Indexed] {
+        let w = box_mesh_world(storage);
+        let mut results = Vec::new();
+        let mut hits = Vec::new();
+        for depth in [0.001f32, 0.01, 0.05, 0.2, 0.34] {
+            let pose = QueryPose::new(Shape::capsule(0.55, 0.35), V(0.0, 3.0, 5.35 - depth));
+            for direction in directions {
+                for length in [0.01f32, 0.5, 2.0, 8.0, 30.0] {
+                    w.cast_shape(
+                        ShapeCast::new(pose, direction * length),
+                        QueryFilter::default(),
+                        &mut hits,
+                    )
+                    .unwrap();
+                    let hit = hits[0];
+                    let case = format!("depth {depth}, {direction:?} x {length}: {hit:?}");
+                    assert_eq!(hit.fraction, 0.0, "{case}");
+                    assert!(hit.starts_overlapping, "{case}");
+                    assert!(hit.separation < 0.0, "{case}");
+                    assert!(
+                        (hit.separation + depth).abs() < 1e-3 * (1.0 + depth),
+                        "{case}"
+                    );
+                    results.push(hit);
+                }
+            }
+        }
+        // Clear of the wall by 1 cm and moving into it: the sweep still finds the wall later.
+        let pose = QueryPose::new(Shape::capsule(0.55, 0.35), V(0.0, 3.0, 5.36));
+        w.cast_shape(
+            ShapeCast::new(pose, V(0.0, -0.2, -0.1)),
+            QueryFilter::default(),
+            &mut hits,
+        )
+        .unwrap();
+        assert!(!hits[0].starts_overlapping && (hits[0].fraction - 0.1).abs() < 1e-3);
+        results.push(hits[0]);
+        if reference.is_empty() {
+            reference = results;
+        } else {
+            assert_eq!(reference, results, "storage modes agree");
+        }
+    }
+}

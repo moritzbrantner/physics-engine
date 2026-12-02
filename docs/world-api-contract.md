@@ -930,8 +930,14 @@ preserves other chunks' preparations. Cached supported rigid contacts wake their
 Supported query shapes are spheres/capsules for overlaps and fixed-orientation translation
 casts, plus box/wedge overlaps. Finite rays expose `RayFeature::TriangleMeshTriangle`; shape
 queries expose the same input triangle through `QueryHit::feature`. Query normals point toward
-the query side, including underside/ceiling contacts. Characters use these queries through the
+the query side, including underside/ceiling contacts. A cast that starts touching or inside a
+mesh reports that contact at fraction 0 however long it is, as for any body (#615): a triangle
+the motion runs into at once (the most head-on) is reported, otherwise the deepest initial
+contact; a later hit never replaces it. Characters use these queries through the
 existing movement, grounding, slope and snapping rules; no mesh-specific character solver exists.
+Their casts report a mesh's surface the motion runs into, so a starting touch the motion leaves
+or follows loses to a later hit, as Rapier's character controller casts without stopping at
+penetration: the floor a character slides along cannot hide a wall of the same mesh.
 
 Rigid sphere contacts and translational sphere CCD use the existing response/event scheduler,
 including the remaining interval after impact. Non-CCD boxes, including freely rotating debris
