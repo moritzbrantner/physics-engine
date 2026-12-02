@@ -213,8 +213,8 @@ pub struct World {
     triangle_meshes: Vec<Option<triangle_mesh::TriangleMesh>>,
     /// Static hull geometry, retained by live bodies and shared by cloned worlds.
     hulls: Vec<Option<std::sync::Arc<convex_hull::PreparedHull>>>,
-    /// Compound children by body slot (#567), shared by cloned worlds. A slot keeps its last
-    /// compound until another compound takes it; only a live compound body reads it.
+    /// Compound children by body slot (#567), shared by cloned worlds. Removing the body
+    /// clears its slot (#614); only a live compound body reads it.
     compounds: Vec<Option<std::sync::Arc<PreparedCompound>>>,
     /// Halfspace bodies, which every query tests (they have no finite bounds).
     halfspaces: Vec<BodyId>,

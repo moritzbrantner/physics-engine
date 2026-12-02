@@ -45,7 +45,7 @@ path = "src/lib.rs"
 
 [lints.rust]
 # The library forbids unsafe code itself (`#![forbid(unsafe_code)]`); only the counting
-# allocator of the complexity-contract test opts in.
+# allocators of the complexity-contract and heightfield-streaming tests opt in.
 unsafe_code = "deny"
 
 [lints.clippy]
