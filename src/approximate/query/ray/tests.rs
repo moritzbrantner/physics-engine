@@ -1,5 +1,6 @@
 use super::*;
 use crate::approximate::Config;
+use crate::approximate::query::Asker;
 
 fn world() -> World {
     World::new(Config {
@@ -393,7 +394,7 @@ fn fixed_body_churn_after_the_wide_tree_is_built_matches_exhaustive() {
                 pose,
                 None,
                 QueryFilter::default(),
-                None,
+                Asker::Public,
                 &mut overlaps,
                 true,
             )
@@ -402,7 +403,7 @@ fn fixed_body_churn_after_the_wide_tree_is_built_matches_exhaustive() {
                 pose,
                 None,
                 QueryFilter::default(),
-                None,
+                Asker::Public,
                 &mut reference,
                 false,
             )

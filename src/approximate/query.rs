@@ -43,6 +43,22 @@ impl QueryPose {
     }
 }
 
+/// Who asks a shape query, which decides what a cast that starts touching a triangle mesh
+/// reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asker {
+    /// [`World::overlap_shape`] and [`World::cast_shape`]: an initial overlap or touch is a
+    /// zero-fraction hit whatever the motion does, so a later hit never replaces it (#615).
+    Public,
+    /// A character move, whose filter also leaves out body `also` (its
+    /// [`CharacterMove::exclude`](super::CharacterMove::exclude) beside the character itself).
+    /// Its casts report a mesh's surface the motion runs into: a starting touch the motion leaves
+    /// or follows loses to a later hit, as Rapier's character controller casts with
+    /// `stop_at_penetration: false`, so the floor a character slides along cannot hide a wall
+    /// of the same mesh.
+    Character { also: Option<BodyId> },
+}
+
 /// Translation only, across the complete displacement, with both orientations held fixed.
 /// Target poses stay at their current snapshot, irrespective of their physical velocity.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -232,7 +248,7 @@ impl World {
         filter: QueryFilter,
         hits: &mut Vec<QueryHit>,
     ) -> Result<QueryStats, Box<QueryFailure>> {
-        self.shape_query(pose, None, filter, None, hits, true)
+        self.shape_query(pose, None, filter, Asker::Public, hits, true)
     }
     /// All translation-only hits ordered by fraction then BodyId. Initial overlap/touching
     /// is included even for separating/tangential movement; response policy belongs to callers.
@@ -243,22 +259,21 @@ impl World {
         filter: QueryFilter,
         hits: &mut Vec<QueryHit>,
     ) -> Result<QueryStats, Box<QueryFailure>> {
-        self.shape_query(cast.pose, Some(cast), filter, None, hits, true)
+        self.shape_query(cast.pose, Some(cast), filter, Asker::Public, hits, true)
     }
-    /// A shape query whose filter also leaves out body `also` (a character move's
-    /// [`CharacterMove::exclude`](super::CharacterMove::exclude) beside the character itself).
+    /// A shape query for `asker`.
     pub(super) fn shape_query(
         &self,
         pose: QueryPose,
         cast: Option<ShapeCast>,
         filter: QueryFilter,
-        also: Option<BodyId>,
+        asker: Asker,
         hits: &mut Vec<QueryHit>,
         prune: bool,
     ) -> Result<QueryStats, Box<QueryFailure>> {
         hits.clear();
         let mut stats = QueryStats::default();
-        let result = self.collect_shape_hits(pose, cast, (filter, also), hits, prune, &mut stats);
+        let result = self.collect_shape_hits(pose, cast, (filter, asker), hits, prune, &mut stats);
         if result.is_err() {
             hits.clear();
         }
@@ -280,8 +295,7 @@ impl World {
         &self,
         pose: QueryPose,
         cast: Option<ShapeCast>,
-        // The query's filter and one more body it leaves out.
-        (filter, also): (QueryFilter, Option<BodyId>),
+        (filter, asker): (QueryFilter, Asker),
         hits: &mut Vec<QueryHit>,
         prune: bool,
         stats: &mut QueryStats,
@@ -367,7 +381,12 @@ impl World {
                 (None, None) => unreachable!(),
             }];
             stats.bodies_visited += 1;
-            if !filter.admits(target) || also == Some(target.id) {
+            if !filter.admits(target)
+                || asker
+                    == (Asker::Character {
+                        also: Some(target.id),
+                    })
+            {
                 stats.filtered_bodies += 1;
                 continue;
             }
@@ -617,7 +636,7 @@ impl World {
             }
             if matches!(target.shape, Shape::TriangleMesh { .. }) {
                 if let Some(hit) = self
-                    .mesh_shape_hit(target, &query, cast, stats)
+                    .mesh_shape_hit(target, &query, cast, asker, stats)
                     .map_err(failure)?
                 {
                     let capacity = hits.capacity();

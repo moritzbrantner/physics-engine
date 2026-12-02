@@ -71,8 +71,9 @@ fn conservative_bounds_match_exhaustive_current_geometry_for_seeded_rotated_shap
                     ),
                 )),
             ] {
-                let fast = world.shape_query(pose, cast, filter, None, &mut pruned, true);
-                let reference = world.shape_query(pose, cast, filter, None, &mut exhaustive, false);
+                let fast = world.shape_query(pose, cast, filter, Asker::Public, &mut pruned, true);
+                let reference =
+                    world.shape_query(pose, cast, filter, Asker::Public, &mut exhaustive, false);
                 assert_eq!(
                     fast.as_ref().err().map(|error| error.reason),
                     reference.as_ref().err().map(|error| error.reason)
@@ -159,14 +160,21 @@ fn paired_query_workload_evidence() {
             let mut hits = Vec::new();
             let mut reference = Vec::new();
             world
-                .shape_query(pose, cast, QueryFilter::default(), None, &mut hits, true)
+                .shape_query(
+                    pose,
+                    cast,
+                    QueryFilter::default(),
+                    Asker::Public,
+                    &mut hits,
+                    true,
+                )
                 .unwrap();
             world
                 .shape_query(
                     pose,
                     cast,
                     QueryFilter::default(),
-                    None,
+                    Asker::Public,
                     &mut reference,
                     false,
                 )
@@ -179,7 +187,14 @@ fn paired_query_workload_evidence() {
                     let mut last = QueryStats::default();
                     for _ in 0..256 {
                         last = world
-                            .shape_query(pose, cast, QueryFilter::default(), None, out, prune)
+                            .shape_query(
+                                pose,
+                                cast,
+                                QueryFilter::default(),
+                                Asker::Public,
+                                out,
+                                prune,
+                            )
                             .unwrap();
                         assert_eq!(last.output_capacity_growths, 0);
                     }
