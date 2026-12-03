@@ -72,6 +72,11 @@ pub(super) fn chunks() -> Vec<Chunk> {
         })
         .collect()
 }
+#[cfg(feature = "resources")]
+pub(crate) fn resource_worlds(count: usize, shared: bool) -> Vec<Box<dyn crate::Sim>> {
+    engine::Sim::resource_worlds(count, shared)
+}
+
 pub fn scenario() -> Scenario {
     Scenario {
         name: "redbrand-cave",
@@ -181,31 +186,89 @@ mod engine {
         BodyStorage, Config, QueryFilter, QueryHit, QueryPose, RayCast, Shape, ShapeCast,
         TriangleMeshDesc, Vector, World,
     };
+    fn descriptions() -> Vec<(u64, TriangleMeshDesc)> {
+        chunks()
+            .into_iter()
+            .map(|c| {
+                (
+                    c.key,
+                    TriangleMeshDesc {
+                        position: v(c.position),
+                        vertices: c.vertices.into_iter().map(v).collect(),
+                        triangles: c.triangles,
+                        material: Default::default(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub struct Sim {
         c: Characters,
         hits: Vec<QueryHit>,
     }
     impl Sim {
         pub fn new(storage: BodyStorage) -> Self {
-            let mut world = World::new(Config {
+            Self::with_meshes(Self::independent_world(storage, descriptions()))
+        }
+
+        fn independent_world(
+            storage: BodyStorage,
+            meshes: impl IntoIterator<Item = (u64, TriangleMeshDesc)>,
+        ) -> World {
+            let mut world = Self::empty_world(storage);
+            for (key, mesh) in meshes {
+                world.add_triangle_mesh(mesh, Some(key)).unwrap();
+            }
+            world
+        }
+
+        fn empty_world(storage: BodyStorage) -> World {
+            World::new(Config {
                 gravity: Vector::ZERO,
                 body_storage: storage,
                 ..Config::default()
             })
-            .unwrap();
-            for c in chunks() {
-                world
-                    .add_triangle_mesh(
-                        TriangleMeshDesc {
-                            position: v(c.position),
-                            vertices: c.vertices.into_iter().map(v).collect(),
-                            triangles: c.triangles,
-                            material: Default::default(),
-                        },
-                        Some(c.key),
-                    )
-                    .unwrap();
-            }
+            .unwrap()
+        }
+
+        #[cfg(feature = "resources")]
+        pub(super) fn resource_worlds(count: usize, shared: bool) -> Vec<Box<dyn crate::Sim>> {
+            use physics_engine::approximate::PreparedTriangleMesh;
+            let source = descriptions();
+            let prepared: Vec<_> = if shared {
+                source
+                    .iter()
+                    .map(|(key, mesh)| {
+                        let prepared =
+                            PreparedTriangleMesh::new(&mesh.vertices, mesh.triangles.clone())
+                                .unwrap();
+                        (prepared, mesh.position, mesh.material, *key)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (0..count)
+                .map(|_| {
+                    let storage = BodyStorage::Ordered;
+                    let world = if shared {
+                        let mut world = Self::empty_world(storage);
+                        for (mesh, position, material, key) in &prepared {
+                            world
+                                .add_prepared_triangle_mesh(mesh, *position, *material, Some(*key))
+                                .unwrap();
+                        }
+                        world
+                    } else {
+                        Self::independent_world(storage, source.iter().cloned())
+                    };
+                    Box::new(Self::with_meshes(world)) as Box<dyn crate::Sim>
+                })
+                .collect()
+        }
+
+        fn with_meshes(world: World) -> Self {
             let settings = world.character_settings();
             Self {
                 c: Characters::new(
@@ -221,6 +284,11 @@ mod engine {
         }
     }
     impl crate::Sim for Sim {
+        #[cfg(feature = "resources")]
+        fn engine_world(&self) -> Option<&physics_engine::approximate::World> {
+            Some(&self.c.world)
+        }
+
         fn tick(&mut self, tick: u32, trace: &mut Trace) {
             self.c.move_all(|lane| v(desired(lane, tick)));
             for r in &self.c.results {

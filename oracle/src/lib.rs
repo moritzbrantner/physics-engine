@@ -6,6 +6,8 @@
 mod greyhaven_fixture;
 pub mod kcc;
 pub mod probe;
+#[cfg(feature = "resources")]
+pub mod resource_workloads;
 pub mod scenarios;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -69,6 +71,12 @@ pub struct Trace(pub Vec<Obs>);
 /// One side's live simulation for a scenario.
 pub trait Sim {
     fn tick(&mut self, tick: u32, trace: &mut Trace);
+
+    /// For an out-of-tick resource sample in the native diagnostic.
+    #[cfg(feature = "resources")]
+    fn engine_world(&self) -> Option<&physics_engine::approximate::World> {
+        None
+    }
 }
 
 /// Which engine runs a side.

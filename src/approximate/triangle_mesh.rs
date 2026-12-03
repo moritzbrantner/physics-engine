@@ -8,7 +8,7 @@ use geometry_kernels::triangle_mesh::{
 };
 use std::sync::Arc;
 
-/// Stable geometry slot, retained after its body is removed.
+/// Stable geometry slot. Removing its body releases the geometry reference.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TriangleMeshId(pub(super) u32);
 
@@ -31,6 +31,22 @@ pub struct TriangleMeshStats {
     pub retained_bytes: usize,
 }
 
+/// Sampled triangle-mesh payload referenced by a set of worlds.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TriangleMeshMemory {
+    /// Live mesh admissions across the sampled worlds.
+    pub references: usize,
+    /// Distinct preparations by allocation identity, including separately prepared equal meshes.
+    pub unique_preparations: usize,
+    /// Immutable payload counted once per distinct preparation.
+    pub unique_geometry_bytes: usize,
+    /// Immutable payload summed once per admission. Subtract unique bytes to find the
+    /// duplicate payload avoided by sharing within the sample.
+    pub referenced_geometry_bytes: usize,
+    /// Per-world mesh slot vector capacities, including released slots.
+    pub owned_slot_bytes: usize,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct TriangleMesh {
     pub prepared: Arc<PreparedTriangleMesh3>,
@@ -38,6 +54,15 @@ pub(super) struct TriangleMesh {
 }
 
 impl TriangleMesh {
+    fn stats(&self) -> TriangleMeshStats {
+        let stats = self.prepared.preparation();
+        TriangleMeshStats {
+            triangles: stats.triangles_prepared,
+            nodes: stats.nodes_prepared,
+            retained_bytes: stats.retained_bytes + self.topology.bytes(),
+        }
+    }
+
     #[cfg(feature = "checkpoints")]
     pub(super) fn new(prepared: Arc<PreparedTriangleMesh3>) -> Self {
         let topology = Arc::new(Topology::new(prepared.data()));
@@ -220,16 +245,41 @@ impl World {
         let Shape::TriangleMesh { mesh, .. } = body.shape else {
             return Err(Error::InvalidInput);
         };
-        let stats = self.triangle_mesh(mesh).preparation();
-        let topology = self.triangle_meshes[mesh.0 as usize]
+        Ok(self.triangle_meshes[mesh.0 as usize]
             .as_ref()
-            .map_or(0, |m| m.topology.bytes());
-        Ok(TriangleMeshStats {
-            triangles: stats.triangles_prepared,
-            nodes: stats.nodes_prepared,
-            retained_bytes: stats.retained_bytes + topology,
-        })
+            .expect("a live mesh body has prepared geometry")
+            .stats())
     }
+
+    /// Measures triangle-mesh payload across distinct worlds. Use a single quiescent sample
+    /// outside the tick hot path. Costs one pass over mesh slots and temporary storage
+    /// proportional to distinct preparations. Capacity estimates exclude allocator overhead,
+    /// handle headers, world body/query trees and any geometry held only outside these worlds.
+    pub fn triangle_mesh_memory<'a>(
+        worlds: impl IntoIterator<Item = &'a Self>,
+    ) -> TriangleMeshMemory {
+        let mut seen_prepared = std::collections::HashSet::new();
+        let mut seen_topology = std::collections::HashSet::new();
+        let mut memory = TriangleMeshMemory::default();
+        for world in worlds {
+            memory.owned_slot_bytes += super::bookkeeping::bytes(&world.triangle_meshes);
+            for mesh in world.triangle_meshes.iter().flatten() {
+                let prepared_bytes = mesh.prepared.preparation().retained_bytes;
+                let topology_bytes = mesh.topology.bytes();
+                memory.references += 1;
+                memory.referenced_geometry_bytes += prepared_bytes + topology_bytes;
+                if seen_prepared.insert(Arc::as_ptr(&mesh.prepared)) {
+                    memory.unique_preparations += 1;
+                    memory.unique_geometry_bytes += prepared_bytes;
+                }
+                if seen_topology.insert(Arc::as_ptr(&mesh.topology)) {
+                    memory.unique_geometry_bytes += topology_bytes;
+                }
+            }
+        }
+        memory
+    }
+
     pub(super) fn mesh_shape_hit(
         &self,
         target: &Body,

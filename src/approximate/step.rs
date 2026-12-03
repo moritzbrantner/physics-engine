@@ -87,6 +87,13 @@ impl World {
                 self.kinematic_poses.clear();
                 report.contact_events = self.take_contact_events();
                 report.contact_impulses = self.take_contact_impulses();
+                use crate::work::{Counter, add};
+                add(Counter::StepPairs, report.pair_tests);
+                add(Counter::StepNarrowTests, report.narrow_tests);
+                add(
+                    Counter::StepConstraintVisits,
+                    report.convergence.constraint_visits,
+                );
                 self.last_report = report.clone();
                 Ok(report)
             }
@@ -1491,6 +1498,7 @@ impl World {
                 }
             }
         }
+        crate::work::add(crate::work::Counter::SleptBodies, slept as u64);
         s.activity.count -= slept;
         if slept > 0 {
             s.activity.slept(&self.bodies);

@@ -58,6 +58,12 @@ spatial/character queries. Domain-neutral geometry kernels come from
 [`rust-kernels`](https://github.com/moritzbrantner/rust-kernels). ECS storage, rendering, input,
 game loops, scenes and gameplay rules stay in consumers; the engine never depends on them.
 
+## Resource diagnostics
+
+The native oracle can attribute engine work and heap costs for MMORPG-shaped workloads.
+See the [Greyhaven resource attribution guide](docs/resource-attribution.md) for the diagnostic
+build, sample commands and measured results.
+
 ## Development
 
 ```sh

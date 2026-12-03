@@ -429,6 +429,7 @@ impl World {
             true
         });
         let count = s.traversal.island.len();
+        crate::work::add(crate::work::Counter::WokenBodies, count as u64);
         s.activity.count += count;
         for &i in &s.traversal.island {
             s.activity.woke(i, &mut s.work);

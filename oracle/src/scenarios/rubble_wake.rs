@@ -339,6 +339,11 @@ mod engine {
     }
 
     impl crate::Sim for Sim {
+        #[cfg(feature = "resources")]
+        fn engine_world(&self) -> Option<&physics_engine::approximate::World> {
+            Some(&self.world)
+        }
+
         fn tick(&mut self, tick: u32, trace: &mut Trace) {
             for (k, s) in self.starts.iter().enumerate() {
                 if s.tick != tick {

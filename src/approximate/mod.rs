@@ -82,7 +82,7 @@ pub use character::{
 pub use convex_hull::{ConvexHullDesc, ConvexHullId, ConvexHullStats, PreparedConvexHull};
 pub use terrain::{HeightfieldDesc, PreparedHeightfield, TerrainId};
 pub use triangle_mesh::{
-    PreparedTriangleMesh, TriangleMeshDesc, TriangleMeshId, TriangleMeshStats,
+    PreparedTriangleMesh, TriangleMeshDesc, TriangleMeshId, TriangleMeshMemory, TriangleMeshStats,
 };
 mod math;
 mod response;

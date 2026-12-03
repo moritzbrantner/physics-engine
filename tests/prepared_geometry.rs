@@ -205,3 +205,81 @@ fn prepared_heightfield_validates_and_rolls_back_like_the_description() {
         .unwrap();
     assert_eq!(w.body_count(), 2);
 }
+
+#[test]
+fn mesh_memory_distinguishes_shared_and_independent_geometry_and_released_slots() {
+    let mut worlds = [
+        World::new(Config::default()).unwrap(),
+        World::new(Config::default()).unwrap(),
+    ];
+    let shared = PreparedTriangleMesh::new(&QUAD, TRIANGLES.to_vec()).unwrap();
+    let a = worlds[0]
+        .add_prepared_triangle_mesh(&shared, V::ZERO, Material::default(), Some(1))
+        .unwrap();
+    let b = worlds[1]
+        .add_prepared_triangle_mesh(&shared, V::ZERO, Material::default(), Some(2))
+        .unwrap();
+    let separate = worlds[1]
+        .add_triangle_mesh(
+            TriangleMeshDesc {
+                position: V::Y,
+                vertices: QUAD.to_vec(),
+                triangles: TRIANGLES.to_vec(),
+                material: Material::default(),
+            },
+            Some(3),
+        )
+        .unwrap();
+
+    let bytes = worlds[0].triangle_mesh_stats(a).unwrap().retained_bytes;
+    assert!(bytes > 0);
+    let sample = World::triangle_mesh_memory(&worlds);
+    assert_eq!(sample.references, 3);
+    assert_eq!(sample.unique_preparations, 2);
+    assert_eq!(sample.unique_geometry_bytes, 2 * bytes);
+    assert_eq!(sample.referenced_geometry_bytes, 3 * bytes);
+    assert!(sample.owned_slot_bytes > 0);
+
+    let clone = worlds[0].clone();
+    assert_eq!(
+        World::triangle_mesh_memory([&worlds[0], &clone]).unique_geometry_bytes,
+        bytes
+    );
+
+    worlds[0].remove_body(a).unwrap();
+    worlds[1].remove_body(b).unwrap();
+    worlds[1].remove_body(separate).unwrap();
+    let released = World::triangle_mesh_memory(&worlds);
+    assert_eq!(released.references, 0);
+    assert_eq!(released.unique_preparations, 0);
+    assert_eq!(released.unique_geometry_bytes, 0);
+    assert_eq!(released.referenced_geometry_bytes, 0);
+    assert_eq!(released.owned_slot_bytes, sample.owned_slot_bytes);
+}
+
+#[test]
+#[cfg(feature = "work-counters")]
+fn triangle_mesh_preparation_counts_unique_work_not_admissions_or_queries() {
+    use physics_engine::work::{self, Counter};
+
+    work::reset();
+    let prepared = PreparedTriangleMesh::new(&QUAD, TRIANGLES.to_vec()).unwrap();
+    let mut worlds = [
+        World::new(Config::default()).unwrap(),
+        World::new(Config::default()).unwrap(),
+    ];
+    for world in &mut worlds {
+        world
+            .add_prepared_triangle_mesh(&prepared, V::ZERO, Material::default(), Some(1))
+            .unwrap();
+        let hit = world
+            .cast_ray_first(
+                RayCast::new(V::Y, V(0.0, -2.0, 0.0)),
+                QueryFilter::default(),
+            )
+            .unwrap();
+        assert!(hit.is_some());
+    }
+    assert_eq!(work::get(Counter::MeshPreparations), TRIANGLES.len() as u64);
+    assert!(work::get(Counter::MeshTriangles) > 0);
+}

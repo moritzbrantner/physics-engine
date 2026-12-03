@@ -906,6 +906,12 @@ and is not stored (#452).
 builds it.
 
 
+## Resource attribution (#619)
+
+Rigid step reports and opt-in same-thread work counters support attribution by engine call.
+Read the [resource attribution guide](resource-attribution.md) for counter scope, retained
+capacity samples and the reproducible MMORPG-shaped diagnostic against the Rapier oracle.
+
 ## Authored static triangle meshes (#182)
 
 `World::add_triangle_mesh(TriangleMeshDesc { position, vertices, triangles, material }, key)`
