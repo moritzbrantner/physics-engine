@@ -32,8 +32,8 @@ serde_json = "=1.0.154"
 default = []
 # Opt-in versioned physical checkpoints for debugging and logging.
 checkpoints = ["dep:sha2"]
-# Test-only deterministic work counters for the complexity contracts (.performance/contract.json).
-# Off in every release build, so they never affect the Rapier speed gate.
+# Opt-in deterministic work counters for complexity contracts and diagnostics.
+# Disabled in ordinary builds and the Rapier speed gate.
 work-counters = []
 # Test-only: `Config::default()` uses `BodyStorage::Indexed`, so every suite checks that both
 # storage modes give identical results.

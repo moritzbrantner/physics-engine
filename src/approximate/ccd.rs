@@ -919,6 +919,7 @@ impl World {
             if self.joints.any_contacts_disabled() && self.joints.contacts_disabled(lo, hi) {
                 continue;
             }
+            crate::work::add(crate::work::Counter::CcdPairs, 1);
             report.pair_tests += 1;
             let mut target = other.clone();
             if let Some((_, position)) = search.frozen.iter().find(|(index, _)| *index == j) {
@@ -944,6 +945,7 @@ impl World {
             {
                 continue;
             }
+            crate::work::add(crate::work::Counter::CcdNarrowTests, 1);
             report.narrow_tests += 1;
             let first = probe.order < target.order;
             let (a, b) = if first {

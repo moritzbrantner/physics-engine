@@ -77,6 +77,10 @@ pub(super) fn prepare(desc: &HeightfieldDesc) -> Result<(Terrain, V, V), Error> 
         diagonal: HeightfieldDiagonal3::Fixed,
     })
     .map_err(|_| Error::InvalidInput)?;
+    crate::work::add(
+        crate::work::Counter::HeightfieldPreparations,
+        prepared.preparation().triangles_prepared,
+    );
     let (low, high) = desc
         .heights
         .iter()

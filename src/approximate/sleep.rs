@@ -28,6 +28,7 @@ impl World {
             return Ok(());
         }
         let b = &mut self.bodies[i];
+        crate::work::add(crate::work::Counter::SleptBodies, 1);
         b.sleeping = true;
         b.quiet_time = 0.0;
         b.velocity = Vector::ZERO;

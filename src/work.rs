@@ -1,11 +1,23 @@
-//! Deterministic work counters for the complexity contracts (`.performance/contract.json`).
-//! Compiled only with the test-only `work-counters` feature; every call site is a no-op
-//! otherwise.
+//! Deterministic work counters for complexity contracts and opt-in workload diagnostics.
+//! Compiled only with the `work-counters` feature; every call site is a no-op otherwise.
 
-/// Counted operations.
-#[derive(Clone, Copy, Debug)]
-#[repr(usize)]
-pub enum Counter {
+macro_rules! counters {
+    ($( $(#[$meta:meta])* $counter:ident, )+) => {
+        /// Counted operations.
+        #[derive(Clone, Copy, Debug)]
+        #[repr(usize)]
+        pub enum Counter {
+            $( $(#[$meta])* $counter, )+
+        }
+
+        impl Counter {
+            /// All counter keys, in the order returned by [`read`].
+            pub const ALL: [Self; COUNTERS] = [$(Self::$counter),+];
+        }
+    };
+}
+
+counters! {
     /// Query-tree nodes visited (ray and box traversals).
     TreeNodes,
     /// Bodies tested exactly by a query after tree pruning.
@@ -48,6 +60,8 @@ pub enum Counter {
     MeshPreparations,
     /// Authored hull input vertices prepared at admission/restore, never during queries.
     HullPreparations,
+    /// Retained heightfield triangles prepared from authored terrain, never during queries.
+    HeightfieldPreparations,
     /// Convex hull face planes tested by rigid sphere contacts and sweeps (#519).
     HullPlanes,
     /// Bodies given buoyancy and drag by their medium, one per body per substep (#525).
@@ -64,22 +78,42 @@ pub enum Counter {
     /// Compound children posed as bodies of their own for the narrow phase, CCD and queries
     /// (#567).
     CompoundChildren,
+    /// Calls to move_characters, including empty or failed batches.
+    CharacterBatches,
+    /// Moves submitted to character batches.
+    CharacterMoves,
+    /// Shape casts issued by character motion, including support casts.
+    CharacterCasts,
+    /// Overlap queries issued by character motion.
+    CharacterOverlaps,
+    /// Candidate pairs admitted to the remaining-time CCD bound test.
+    CcdPairs,
+    /// Body pairs sent to remaining-time CCD narrow phase.
+    CcdNarrowTests,
+    /// Candidate pair tests from successful rigid steps, including CCD.
+    StepPairs,
+    /// Narrow-phase pair tests from successful rigid steps, including CCD.
+    StepNarrowTests,
+    /// Solver constraint visits from successful rigid steps.
+    StepConstraintVisits,
+    /// Awake-to-sleep transition attempts, including game-owned sleep. A failed step can roll back.
+    SleptBodies,
+    /// Sleep-to-awake transition attempts, including wakes outside rigid steps.
+    WokenBodies,
 }
-
-const COUNTERS: usize = 24;
+const COUNTERS: usize = Counter::WokenBodies as usize + 1;
 
 #[cfg(feature = "work-counters")]
 std::thread_local! {
-    static WORK: std::cell::Cell<[u64; COUNTERS]> = const { std::cell::Cell::new([0; COUNTERS]) };
+    static WORK: [std::cell::Cell<u64>; COUNTERS] = const { [const { std::cell::Cell::new(0) }; COUNTERS] };
 }
 
 #[inline(always)]
 pub(crate) fn add(counter: Counter, amount: u64) {
     #[cfg(feature = "work-counters")]
     WORK.with(|w| {
-        let mut v = w.get();
-        v[counter as usize] += amount;
-        w.set(v);
+        let v = &w[counter as usize];
+        v.set(v.get().wrapping_add(amount));
     });
     #[cfg(not(feature = "work-counters"))]
     let _ = (counter, amount);
@@ -88,17 +122,23 @@ pub(crate) fn add(counter: Counter, amount: u64) {
 /// Counter values since the last [`reset`] on this thread (zero without `work-counters`).
 pub fn read() -> [u64; COUNTERS] {
     #[cfg(feature = "work-counters")]
-    return WORK.with(std::cell::Cell::get);
+    return WORK.with(|w| std::array::from_fn(|i| w[i].get()));
     #[cfg(not(feature = "work-counters"))]
     [0; COUNTERS]
 }
 
 /// Value of one counter since the last [`reset`].
 pub fn get(counter: Counter) -> u64 {
-    read()[counter as usize]
+    #[cfg(feature = "work-counters")]
+    return WORK.with(|w| w[counter as usize].get());
+    #[cfg(not(feature = "work-counters"))]
+    {
+        let _ = counter;
+        0
+    }
 }
 
 pub fn reset() {
     #[cfg(feature = "work-counters")]
-    WORK.with(|w| w.set([0; COUNTERS]));
+    WORK.with(|w| w.iter().for_each(|v| v.set(0)));
 }

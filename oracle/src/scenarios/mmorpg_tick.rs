@@ -270,6 +270,11 @@ mod engine {
         }
     }
     impl crate::Sim for Sim {
+        #[cfg(feature = "resources")]
+        fn engine_world(&self) -> Option<&physics_engine::approximate::World> {
+            Some(&self.characters.world)
+        }
+
         fn tick(&mut self, tick: u32, trace: &mut Trace) {
             let world = &mut self.characters.world;
             if let Some(d) = toggle(tick) {

@@ -413,6 +413,14 @@ fn is_static(b: &Body) -> bool {
 }
 
 impl World {
+    /// Capacity bytes of the reusable character batch/query buffers. The character records,
+    /// caller-owned output, tree and allocator metadata are separate.
+    pub fn character_scratch_bytes(&self) -> usize {
+        use super::bookkeeping::bytes;
+        let c = &self.characters;
+        bytes(&c.batch) + bytes(&c.separation) + bytes(&c.hits) + bytes(&c.nearby)
+    }
+
     /// Default character settings in this world's length unit.
     pub fn character_settings(&self) -> CharacterSettings {
         let unit = self.scene.length_unit;
@@ -493,6 +501,8 @@ impl World {
         moves: &[CharacterMove],
         out: &mut Vec<CharacterMoveResult>,
     ) -> Result<(), Error> {
+        crate::work::add(crate::work::Counter::CharacterBatches, 1);
+        crate::work::add(crate::work::Counter::CharacterMoves, moves.len() as u64);
         out.clear();
         let mut batch = std::mem::take(&mut self.characters.batch);
         let mut separation = std::mem::take(&mut self.characters.separation);
@@ -596,6 +606,7 @@ impl World {
                 exclude: Some(id),
                 ..QueryFilter::default()
             };
+            crate::work::add(crate::work::Counter::CharacterOverlaps, 1);
             self.overlap_shape(pose, filter, hits)
                 .map_err(|_| Error::InvalidInput)?;
             for h in hits.iter().filter(|h| h.separation < 0.0) {
@@ -783,6 +794,7 @@ impl World {
         displacement: V,
         hits: &mut Vec<QueryHit>,
     ) -> Result<(), Error> {
+        crate::work::add(crate::work::Counter::CharacterCasts, 1);
         let filter = QueryFilter {
             exclude: Some(id),
             ..QueryFilter::default()
@@ -929,6 +941,7 @@ impl World {
         pose: QueryPose,
         hits: &mut Vec<QueryHit>,
     ) -> Result<(), Error> {
+        crate::work::add(crate::work::Counter::CharacterOverlaps, 1);
         let filter = QueryFilter {
             exclude: Some(id),
             ..QueryFilter::default()

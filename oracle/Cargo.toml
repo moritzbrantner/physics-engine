@@ -14,7 +14,9 @@ default = ["engine", "rapier"]
 # Each side can be built alone so the WASM size of each engine's workload is measurable.
 engine = ["dep:physics-engine"]
 rapier = ["dep:rapier3d"]
-# Test-only: physics-engine work counters, for tests/full_scan.rs.
+# Opt-in counters for tests/full_scan.rs and the native resources runner.
+# The separate resources feature lets the runner time binaries with counters on and off.
+resources = ["engine", "rapier"]
 work-counters = ["engine", "physics-engine/work-counters"]
 
 [dependencies]
@@ -36,6 +38,11 @@ required-features = ["engine", "rapier"]
 name = "probe"
 path = "src/bin/probe.rs"
 required-features = ["engine", "rapier"]
+
+[[bin]]
+name = "resources"
+path = "src/bin/resources/main.rs"
+required-features = ["resources"]
 
 [[test]]
 name = "full_scan"

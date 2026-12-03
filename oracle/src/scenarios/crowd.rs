@@ -13,7 +13,17 @@ const CROSSERS: usize = 16;
 const SPEED: f32 = 1.5;
 
 /// Start position and walking direction (unit, horizontal) of every character, in id order.
-fn characters() -> Vec<([f32; 3], [f32; 2])> {
+fn characters(dispersed: bool) -> Vec<([f32; 3], [f32; 2])> {
+    if dispersed {
+        return (0..2 * PAIRS + CROSSERS)
+            .map(|k| {
+                (
+                    [-70.0 + 20.0 * (k % 8) as f32, REST, 20.0 * (k / 8) as f32],
+                    [0.0, 1.0],
+                )
+            })
+            .collect();
+    }
     let mut out = Vec::new();
     for k in 0..PAIRS {
         let x = -31.0 + 2.0 * k as f32;
@@ -37,19 +47,58 @@ pub fn scenario() -> Scenario {
         capabilities: "C2 C7 C16",
         ticks: TICKS,
         #[cfg(feature = "engine")]
-        engine: |storage| Box::new(engine::Sim::new(storage)),
+        engine: |storage| Box::new(engine::Sim::new(storage, false)),
         #[cfg(feature = "rapier")]
-        rapier: || Box::new(rapier::Sim::new(true)),
+        rapier: || Box::new(rapier::Sim::new(true, false)),
         #[cfg(feature = "rapier")]
-        rapier_raw: Some(|| Box::new(rapier::Sim::new(false))),
+        rapier_raw: Some(|| Box::new(rapier::Sim::new(false, false))),
         #[cfg(feature = "rapier")]
         bare_gated: true,
         check,
     }
 }
 
+#[cfg(feature = "resources")]
+pub(crate) fn dispersed_scenario() -> Scenario {
+    Scenario {
+        name: "dispersed",
+        capabilities: "C2 C7 C16",
+        ticks: TICKS,
+        engine: |storage| Box::new(engine::Sim::new(storage, true)),
+        rapier: || Box::new(rapier::Sim::new(true, true)),
+        rapier_raw: Some(|| Box::new(rapier::Sim::new(false, true))),
+        bare_gated: false,
+        check: |engine, rapier| {
+            let starts = characters(true);
+            let e = positions(engine, TICKS, starts.len())?;
+            let r = positions(rapier, TICKS, starts.len())?;
+            for tick in 0..TICKS as usize {
+                for (i, (start, _)) in starts.iter().enumerate() {
+                    let expected = [
+                        start[0],
+                        start[1],
+                        start[2] + (tick + 1) as f32 * SPEED * DT,
+                    ];
+                    for position in [e.position(tick, i), r.position(tick, i)] {
+                        if !position
+                            .into_iter()
+                            .zip(expected)
+                            .all(|(p, q)| (p - q).abs() < 0.002)
+                        {
+                            return Err(format!(
+                                "dispersed lane {i} tick {tick}: {position:?} expected {expected:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    }
+}
+
 fn check(engine: &Trace, rapier: &Trace) -> Result<(), String> {
-    let n = characters().len();
+    let n = characters(false).len();
     positions(rapier, TICKS, n)?;
     let engine = positions(engine, TICKS, n)?;
     let at = |tick, i| engine.position(tick, i);
@@ -94,13 +143,13 @@ mod engine {
         directions: Vec<[f32; 2]>,
     }
     impl Sim {
-        pub fn new(storage: BodyStorage) -> Self {
+        pub fn new(storage: BodyStorage, dispersed: bool) -> Self {
             let settings = CharacterSettings {
                 offset: OFFSET,
                 plane: Some(REST),
                 ..CharacterSettings::default()
             };
-            let (starts, directions): (Vec<_>, Vec<_>) = characters().into_iter().unzip();
+            let (starts, directions): (Vec<_>, Vec<_>) = characters(dispersed).into_iter().unzip();
             let statics = [fixed(1, Shape::HalfSpace, [0.0; 3])];
             let bodies = capsules(1_000, Shape::capsule(HALF, RADIUS), starts);
             Self {
@@ -110,6 +159,11 @@ mod engine {
         }
     }
     impl crate::Sim for Sim {
+        #[cfg(feature = "resources")]
+        fn engine_world(&self) -> Option<&physics_engine::approximate::World> {
+            Some(&self.characters.world)
+        }
+
         fn tick(&mut self, _tick: u32, trace: &mut Trace) {
             let directions = &self.directions;
             self.characters.move_all(|i| v(desired(directions[i])));
@@ -134,8 +188,8 @@ mod rapier {
     }
 
     impl Sim {
-        pub fn new(rebuild: bool) -> Self {
-            let (starts, directions): (Vec<_>, Vec<_>) = characters().into_iter().unzip();
+        pub fn new(rebuild: bool, dispersed: bool) -> Self {
+            let (starts, directions): (Vec<_>, Vec<_>) = characters(dispersed).into_iter().unzip();
             let mut characters = Characters::new(
                 vec![halfspace()],
                 starts,

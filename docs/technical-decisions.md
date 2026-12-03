@@ -77,9 +77,10 @@ packaging.
 
 `.performance/contract.json` (coding-tooling schemaVersion 2 `operations`) declares the Big-O
 class of each public operation: queries, body churn, character batches, terrain queries and
-heap allocations per warm tick. `tests/work_complexity.rs` measures deterministic work
-counters (the test-only `work-counters` feature; off in every release build) on world
-families that scale one dimension at doubling points, and CI fails when a declared bound
+heap allocations per warm tick. `tests/work_complexity.rs` measures deterministic work on
+world families that scale one dimension at doubling points. The `work-counters` feature is
+disabled in regular oracle timing builds and available in opt-in
+[resource diagnostics](resource-attribution.md). CI fails when a declared bound
 breaks. Bounds use coding-tooling's classes: exact `constant` and `linear`; tolerant
 `logarithmic`, polynomial and product classes such as O(m · log n). Tree descents are
 declared `logarithmic` in bodies, not held by budgets. Changing a declared class happens in the same PR, with the reason in the contract.
