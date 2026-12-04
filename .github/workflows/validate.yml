@@ -57,7 +57,7 @@ jobs:
           node-version: lts/*
 
       - name: Run fast tier
-        uses: moritzbrantner/coding-tooling@f83be75dcf95092e3bff1b35db4dfffd8f90bcd3 # main
+        uses: moritzbrantner/coding-tooling@45ec848fda6f4d8798d6f1a5ed0fac04b9e18ac1 # main
         with:
           tier: fast
           install-mode: none
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: moritzbrantner/coding-tooling
-          ref: f83be75dcf95092e3bff1b35db4dfffd8f90bcd3 # main
+          ref: 45ec848fda6f4d8798d6f1a5ed0fac04b9e18ac1 # main
           path: .coding-tooling-src
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -129,7 +129,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: moritzbrantner/coding-tooling
-          ref: f83be75dcf95092e3bff1b35db4dfffd8f90bcd3 # main
+          ref: 45ec848fda6f4d8798d6f1a5ed0fac04b9e18ac1 # main
           path: .coding-tooling-src
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -153,7 +153,7 @@ jobs:
       actions: read
       contents: read
       packages: read
-    uses: moritzbrantner/reusable-workflows/.github/workflows/build-artifact.yml@f3d0544663867f78146c47d6d3d395afc6b5d31e # main
+    uses: moritzbrantner/reusable-workflows/.github/workflows/build-artifact.yml@b7844dc41a9f5bcb1697779e36046b4015a682a1 # main
     with:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       artifact_key: physics-engine-pages-v1
@@ -170,7 +170,7 @@ jobs:
     needs: [docs-scope, tests, work-contracts, oracle, build-pages]
     runs-on: ubuntu-latest
     steps:
-      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@f3d0544663867f78146c47d6d3d395afc6b5d31e # main
+      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@b7844dc41a9f5bcb1697779e36046b4015a682a1 # main
         with:
           needs: ${{ toJSON(needs) }}
           required: '["docs-scope", "tests", "work-contracts", "oracle", "build-pages"]'
