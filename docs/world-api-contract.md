@@ -343,7 +343,10 @@ the batch is reported as `pushed`, apart from `translation` and `depenetration`.
 surfaces downward intent stops instead of sliding down the slope; horizontal intent follows the
 surface. Surfaces steeper than `max_slope` are walls: unless the desired motion rises, the slide
 keeps no motion up along them, so a character walking into a too-steep ramp stops at its foot
-(Rapier's `max_slope_climb_angle`). Motion stops `offset` short of whichever touched surface it
+(Rapier's `max_slope_climb_angle`). Between two static walls whose slides run into each other
+(a crease of two too-steep faces) the slide follows the line the two meet in, keeping `offset`
+to both and, as on either wall, no motion up along it unless the desired motion rises, so a fall
+into a sloping crease slides down it and a level crease holds it (mmorpg#1526). Motion stops `offset` short of whichever touched surface it
 reaches first along its normal, not only the first one touched. `CharacterMove::autostep:
 Option<Autostep>` is chosen per move, as a consumer chooses Rapier's controller for each call
 (ARPG: a walk, when the previous result had `ground_contact` and the player does not take off;
