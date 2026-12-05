@@ -301,9 +301,17 @@ stake's tip, is no walkable support though its contact normal points up (#603): 
 it is not grounded, does not snap to it and is not held there by the non-slip rule, and the
 descent it blocks runs off it (down the touched face, or along the ridge two such points make,
 when exactly balanced). Mesh contacts at edges and vertices with a walkable face (ledge and stair
-edges, triangulated floors) support as before; heightfields and primitives are unchanged. This
-diverges from Rapier, which perches. `World::walkable_support(&QueryHit, max_slope)` applies the
-same test to a consumer's own support cast. Zero desired motion never moves a character;
+edges, triangulated floors) support as before. Heightfield triangles follow the same rule
+(mmorpg#1580): a terrain crease or point whose faces are all just past `max_slope` is no ground,
+though its contact normal is within it; primitives are unchanged. This diverges from Rapier,
+which perches. `World::walkable_support(&QueryHit, max_slope)` applies the same test to a
+consumer's own support cast. A terrain reports one contact per cast, so on the edge where a
+steep terrain face meets a walkable one the straight-down support cast can meet the steep face
+first though the character stands on the walkable one: the grounded test then takes the walkable
+contact of the same terrain within reach (its closest point on a walkable triangle, contact
+normal within the limit), at no greater cast fraction than the steep face, so a snap never sinks
+into it. `World::support_of(&QueryHit, ShapeCast, max_slope)` gives a consumer's own
+straight-down support cast the same answer. Zero desired motion never moves a character;
 penetration is resolved first and reported as `depenetration`, apart from `translation`.
 `CharacterMove::exclude: Option<BodyId>` names one body the move ignores entirely, as
 `QueryFilter::exclude` does for a query (one id comparison per candidate, no group storage):
@@ -343,7 +351,10 @@ the batch is reported as `pushed`, apart from `translation` and `depenetration`.
 surfaces downward intent stops instead of sliding down the slope; horizontal intent follows the
 surface. Surfaces steeper than `max_slope` are walls: unless the desired motion rises, the slide
 keeps no motion up along them, so a character walking into a too-steep ramp stops at its foot
-(Rapier's `max_slope_climb_angle`). Between two static walls whose slides run into each other
+(Rapier's `max_slope_climb_angle`). Only the horizontal motion's share up the wall is taken
+out: a fall pushing into the wall still slides down it by the fall's share, where Rapier drops
+the whole motion up the wall and holds the character there until the fall outweighs the push
+(mmorpg#1580). Between two static walls whose slides run into each other
 (a crease of two too-steep faces) the slide follows the line the two meet in, keeping `offset`
 to both and, as on either wall, no motion up along it unless the desired motion rises, so a fall
 into a sloping crease slides down it and a level crease holds it (mmorpg#1526). Motion stops `offset` short of whichever touched surface it

@@ -873,9 +873,11 @@ fn pressing_into_a_too_steep_slope_foot_is_grounded_on_the_floor() {
         let p = position(&w, c);
         assert!(r.grounded, "drop {drop}: grounded at the foot {p:?}");
         assert_eq!(r.support, w.body_id(1), "drop {drop}: on the floor {p:?}");
-        // Snapped down to the offset, as on a flat floor.
+        // Snapped down to the offset, as on a flat floor. A fall pressing into the face slides
+        // down it onto the floor (mmorpg#1580); that slide's cast leans off the face by the
+        // normal nudge (offset × 1e-2), so it may stop up to that much short of the offset.
         assert!(
-            (0.0..=OFFSET + 1e-5).contains(&(p.1 - (FOOT + OFFSET))),
+            (-OFFSET * 1e-2..=OFFSET + 1e-5).contains(&(p.1 - (FOOT + OFFSET))),
             "drop {drop}: rests on the floor {p:?}"
         );
     }
