@@ -3,7 +3,7 @@
 use super::{
     Body, BodyId, Error, Material, Real, Shape, SweepFailure, Vector as V, World, primitive,
 };
-use geometry_kernels::heightfield::PreparedHeightfield3;
+use geometry_kernels::heightfield::{HeightfieldWork3, PreparedHeightfield3};
 use geometry_kernels::triangle_mesh::{
     PreparedTriangleMesh3, TriangleMeshData3, TriangleMeshError3, TriangleMeshWork3,
 };
@@ -507,6 +507,15 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Adds a terrain visit's cells and triangles to the work counters, as terrain queries do.
+fn count_terrain(work: HeightfieldWork3) {
+    crate::work::add(crate::work::Counter::TerrainCells, work.cells_visited);
+    crate::work::add(
+        crate::work::Counter::TerrainTriangles,
+        work.triangles_tested,
+    );
+}
+
 /// Squared distance from `p` to triangle `abc`.
 fn distance_squared(p: [f64; 3], triangle: [[f64; 3]; 3]) -> f64 {
     let d = sub(p, closest_point(p, triangle));
@@ -619,11 +628,13 @@ impl World {
                 [target[0] + reach, target[2] + reach],
             );
             let mut walkable = false;
-            field.visit_triangles(min, max, |t, corners, _| {
+            let mut work = HeightfieldWork3::default();
+            field.visit_triangles_counted(min, max, &mut work, |t, corners, _| {
                 walkable |= t != triangle
                     && faces_up(corners)
                     && distance_squared(target, corners) <= reach * reach;
             });
+            count_terrain(work);
             return walkable;
         }
         true
@@ -702,8 +713,10 @@ impl World {
             ends[0][2].max(ends[1][2]) + span,
         ];
         // Drop straight down to the contact, triangle, contact normal, point, separation.
-        let mut best: Option<(f64, u32, [f64; 3], [f64; 3], f64)> = None;
-        field.visit_triangles(min, max, |id, triangle, n| {
+        type Contact = (f64, u32, [f64; 3], [f64; 3], f64);
+        let mut best: Option<Contact> = None;
+        let mut work = HeightfieldWork3::default();
+        field.visit_triangles_counted(min, max, &mut work, |id, triangle, n| {
             if n[1] < min_up {
                 return;
             }
@@ -715,9 +728,12 @@ impl World {
                 let point = closest_point(end, triangle);
                 let toward = sub(end, point);
                 let distance = dot(toward, toward).sqrt();
+                // An end on the face has no contact normal (and lies below no plane above).
+                if distance <= 0.0 {
+                    continue;
+                }
                 let normal = toward.map(|x| x / distance);
-                // A zero distance (the end on the face) gives a NaN normal and is skipped.
-                if !(normal[1] >= min_up) {
+                if normal[1] < min_up {
                     continue;
                 }
                 let separation = distance - radius;
@@ -727,6 +743,7 @@ impl World {
                 }
             }
         });
+        count_terrain(work);
         let (drop, triangle, normal, point, separation) = best?;
         let narrow = |p: [f64; 3]| {
             V(
