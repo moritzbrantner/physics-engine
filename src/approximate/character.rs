@@ -388,6 +388,10 @@ const HEAD_ON_COS: Real = 0.996;
 /// character exactly balanced, so it runs off along their ridge or down a face instead (#603).
 const PERCH_LEAN: Real = 1e-3;
 
+/// Sine of the angle below which two steep faces a slide meets in turn are one face: their
+/// crease line is too short a cross product to follow, so the slide stops instead (mmorpg#1526).
+const CREASE_SIN: Real = 1e-3;
+
 impl CharacterSettings {
     pub(super) fn valid(&self) -> bool {
         self.offset.is_finite()
@@ -1105,6 +1109,8 @@ impl World {
         let mut perch: Option<(V, V)> = None;
         let mut lean = V::ZERO;
         let mut ridge = V::ZERO;
+        // The static face too steep to stand on that the slide met last, if the last hit was one.
+        let mut steep: Option<V> = None;
         for _ in 0..s.max_slides {
             let length = remaining.length();
             if length <= s.offset * 1e-3 {
@@ -1208,6 +1214,7 @@ impl World {
                 pose.position += lift;
                 translation += lift;
                 remaining = rest - lift;
+                steep = None;
                 continue;
             }
             // On walkable ground the character never slips down the slope unless its
@@ -1240,6 +1247,30 @@ impl World {
                     remaining -= uphill * remaining.dot(uphill);
                 }
             }
+            // Between two static faces too steep to stand on (mmorpg#1526): the slide along this
+            // one runs back into the last, whose slide ran into this one, so bouncing between
+            // them wears the motion down to nothing within `max_slides` although the crease
+            // they meet in is free. The slide follows that crease line instead, keeping its
+            // offset to both, and as on either face never rises along it unless the intent does.
+            // Faces within `CREASE_SIN` of one another (coplanar triangles) are one face.
+            let face =
+                (!planar && !walkable && !self.characters.contains(hit.body)).then_some(normal);
+            if let (Some(last), Some(face)) = (steep, face)
+                && remaining.dot(last) < -remaining.length() * CREASE_SIN
+                && let line = last.cross(face)
+                && line.length() > CREASE_SIN
+            {
+                let line = line.unit();
+                let along = line * rest.dot(line);
+                remaining = if along.dot(up) > 0.0 && desired.dot(up) <= 0.0 {
+                    V::ZERO
+                } else {
+                    along
+                };
+                // The next cast leans off both faces, not into the last one.
+                leaving = last + face;
+            }
+            steep = face;
             if let Some(other) = self.characters.get(hit.body) {
                 let mut rest = rest;
                 let away = V(-normal.0, 0.0, -normal.2);

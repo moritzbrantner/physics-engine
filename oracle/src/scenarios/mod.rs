@@ -51,3 +51,4 @@ pub mod terrain_seam;
 pub mod rigid_mesh;
 
 pub mod brook_edge;
+pub mod crease;
