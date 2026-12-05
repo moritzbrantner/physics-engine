@@ -442,7 +442,7 @@ impl World {
     /// tip is no ground (#603). For consumers' own support casts.
     pub fn walkable_support(&self, hit: &QueryHit, max_slope: Real) -> bool {
         let min_up = libm::cosf(max_slope);
-        hit.normal.dot(V::Y) >= min_up && self.mesh_feature_walkable(hit, min_up)
+        hit.normal.dot(V::Y) >= min_up && self.feature_walkable(hit, min_up)
     }
 
     /// Makes an existing upright capsule body a kinematic character.
@@ -902,12 +902,31 @@ impl World {
     ) -> Result<Option<QueryHit>, Error> {
         let displacement = -V::Y * reach;
         self.cast_hits(id, pose, displacement, hits)?;
-        Ok(hits.iter().copied().find(|h| {
-            (h.starts_overlapping || h.normal.dot(displacement) < 0.0)
-                && h.normal.dot(V::Y) >= min_up
-                && self.index(h.body).is_ok_and(|i| is_static(&self.bodies[i]))
-                && self.mesh_feature_walkable(h, min_up)
+        let cast = ShapeCast::new(pose, displacement);
+        Ok(hits.iter().find_map(|h| {
+            ((h.starts_overlapping || h.normal.dot(displacement) < 0.0)
+                && self.index(h.body).is_ok_and(|i| is_static(&self.bodies[i])))
+            .then(|| self.support_from(h, cast, min_up))
+            .flatten()
         }))
+    }
+
+    /// The walkable support a straight-down support cast `cast` found in its `hit`, as a
+    /// character move's grounded test takes it, for consumers' own support casts: `hit` itself
+    /// when it is walkable for a slope limit of `max_slope` radians
+    /// ([`Self::walkable_support`]), or, when it is a terrain triangle too steep to stand on,
+    /// the walkable contact of the same terrain that the capsule rests on within the cast's
+    /// reach, which the steep face met first hid (mmorpg#1580). `None`: no support.
+    pub fn support_of(&self, hit: &QueryHit, cast: ShapeCast, max_slope: Real) -> Option<QueryHit> {
+        self.support_from(hit, cast, libm::cosf(max_slope))
+    }
+
+    fn support_from(&self, hit: &QueryHit, cast: ShapeCast, min_up: Real) -> Option<QueryHit> {
+        if hit.normal.dot(V::Y) >= min_up && self.feature_walkable(hit, min_up) {
+            Some(*hit)
+        } else {
+            self.terrain_support(hit, cast, min_up)
+        }
     }
 
     /// Rapier's grounded: some static contact within the ground prediction (true distance, in
@@ -1165,8 +1184,8 @@ impl World {
             let mut walkable = normal.dot(up) >= min_up;
             if walkable
                 && !planar
-                && !self.mesh_feature_walkable(&hit, min_up)
-                && let Some(face) = self.mesh_face_normal(&hit)
+                && !self.feature_walkable(&hit, min_up)
+                && let Some(face) = self.face_normal(&hit)
             {
                 walkable = false;
                 match perch {
@@ -1239,12 +1258,17 @@ impl World {
             };
             remaining = flat(rest - normal * rest.dot(normal));
             // A slope too steep to walk is a wall: the slide keeps no motion up along it
-            // unless the intent itself rises (as Rapier's `max_slope_climb_angle`).
+            // unless the intent itself rises (as Rapier's `max_slope_climb_angle`). Only the
+            // horizontal push's share up the face is taken out: the fall's share still slides
+            // the character down it, so running into the face while falling never pins it
+            // there until the fall outweighs the push (mmorpg#1580; Rapier drops both).
             if !planar && !walkable && desired.dot(up) <= 0.0 {
                 let uphill = up - normal * normal.dot(up);
                 if uphill != V::ZERO && remaining.dot(uphill) > 0.0 {
                     let uphill = uphill.unit();
-                    remaining -= uphill * remaining.dot(uphill);
+                    let rising = remaining.dot(uphill);
+                    let push = V(rest.0, 0.0, rest.2).dot(uphill).max(0.0);
+                    remaining -= uphill * (rising - (rising - push).min(0.0));
                 }
             }
             // Between two static faces too steep to stand on (mmorpg#1526): the slide along this

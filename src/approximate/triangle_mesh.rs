@@ -3,6 +3,7 @@
 use super::{
     Body, BodyId, Error, Material, Real, Shape, SweepFailure, Vector as V, World, primitive,
 };
+use geometry_kernels::heightfield::{HeightfieldWork3, PreparedHeightfield3};
 use geometry_kernels::triangle_mesh::{
     PreparedTriangleMesh3, TriangleMeshData3, TriangleMeshError3, TriangleMeshWork3,
 };
@@ -506,13 +507,25 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Squared distance from `p` to triangle `abc` (Ericson's closest point by Voronoi region).
-fn distance_squared(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> f64 {
+/// Adds a terrain visit's cells and triangles to the work counters, as terrain queries do.
+fn count_terrain(work: HeightfieldWork3) {
+    crate::work::add(crate::work::Counter::TerrainCells, work.cells_visited);
+    crate::work::add(
+        crate::work::Counter::TerrainTriangles,
+        work.triangles_tested,
+    );
+}
+
+/// Squared distance from `p` to triangle `abc`.
+fn distance_squared(p: [f64; 3], triangle: [[f64; 3]; 3]) -> f64 {
+    let d = sub(p, closest_point(p, triangle));
+    dot(d, d)
+}
+
+/// The point of triangle `abc` closest to `p` (Ericson's closest point by Voronoi region).
+fn closest_point(p: [f64; 3], [a, b, c]: [[f64; 3]; 3]) -> [f64; 3] {
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
-    let near = |q: [f64; 3]| {
-        let d = sub(p, q);
-        dot(d, d)
-    };
+    let near = |q: [f64; 3]| q;
     let along =
         |o: [f64; 3], e: [f64; 3], t: f64| [o[0] + e[0] * t, o[1] + e[1] * t, o[2] + e[2] * t];
     let (d1, d2) = (dot(ab, ap), dot(ac, ap));
@@ -559,42 +572,72 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 impl World {
-    /// Whether a contact `hit` on a triangle mesh touches walkable ground: its triangle, or at a
-    /// shared edge or vertex any face meeting there, faces up by at least `min_up` on the side
-    /// the contact faces. A point or ridge whose faces are all steeper, such as a stake's tip,
-    /// is not, though its contact normal points straight up (#603). Hits on other shapes pass.
-    pub(super) fn mesh_feature_walkable(&self, hit: &super::QueryHit, min_up: Real) -> bool {
-        let Some((body, mesh, triangle)) = self.mesh_hit(hit) else {
-            return true;
-        };
-        let data = mesh.prepared.data();
+    /// Whether a contact `hit` on a triangle mesh or a terrain touches walkable ground: its
+    /// triangle, or at a shared edge or vertex any face meeting there, faces up by at least
+    /// `min_up` on the side the contact faces. A point or ridge whose faces are all steeper, such
+    /// as a stake's tip or a terrain crease between two faces just past the slope limit, is not,
+    /// though its contact normal may face up within it (#603, mmorpg#1580). Hits on other shapes
+    /// pass.
+    pub(super) fn feature_walkable(&self, hit: &super::QueryHit, min_up: Real) -> bool {
         let side = [hit.normal.0, hit.normal.1, hit.normal.2].map(f64::from);
         let min_up = f64::from(min_up);
-        let corners = |t: u32| data.triangles[t as usize].map(|v| data.vertices[v as usize]);
-        let faces_up = |t: u32| {
-            let [a, b, c] = corners(t);
+        let faces_up = |[a, b, c]: [[f64; 3]; 3]| {
             let n = cross(sub(b, a), sub(c, a));
             let up = if dot(n, side) < 0.0 { -n[1] } else { n[1] };
             up >= min_up * dot(n, n).sqrt()
         };
-        if faces_up(triangle) {
-            return true;
-        }
-        // The faces meeting at the contact: those of the triangle's vertices' fans within a
-        // millimetre (or the contact point's rounding) of it.
+        // A millimetre (or the contact point's rounding) around the contact.
         let target = hit.target_point;
-        let point = local([target.0, target.1, target.2].map(f64::from), body.position);
-        let magnitude = target
-            .abs()
-            .max_component()
-            .max(body.position.abs().max_component());
-        let reach = (1e-3 * f64::from(self.scene.length_unit))
-            .max(f64::from(magnitude) * 16.0 * f64::from(Real::EPSILON));
-        data.triangles[triangle as usize].iter().any(|&v| {
-            mesh.topology.around(v).iter().any(|&t| {
-                t != triangle && faces_up(t) && distance_squared(point, corners(t)) <= reach * reach
-            })
-        })
+        let reach = |origin: V| {
+            let magnitude = target
+                .abs()
+                .max_component()
+                .max(origin.abs().max_component());
+            (1e-3 * f64::from(self.scene.length_unit))
+                .max(f64::from(magnitude) * 16.0 * f64::from(Real::EPSILON))
+        };
+        let target = [target.0, target.1, target.2].map(f64::from);
+        if let Some((body, mesh, triangle)) = self.mesh_hit(hit) {
+            let data = mesh.prepared.data();
+            let corners = |t: u32| data.triangles[t as usize].map(|v| data.vertices[v as usize]);
+            if faces_up(corners(triangle)) {
+                return true;
+            }
+            // The faces meeting at the contact: those of the triangle's vertices' fans.
+            let point = local(target, body.position);
+            let reach = reach(body.position);
+            return data.triangles[triangle as usize].iter().any(|&v| {
+                mesh.topology.around(v).iter().any(|&t| {
+                    t != triangle
+                        && faces_up(corners(t))
+                        && distance_squared(point, corners(t)) <= reach * reach
+                })
+            });
+        }
+        if let Some((field, triangle)) = self.terrain_hit(hit) {
+            let Some(corners) = field.triangle_vertices(triangle) else {
+                return true;
+            };
+            if faces_up(corners) {
+                return true;
+            }
+            // The faces meeting at the contact: the terrain's triangles around it.
+            let reach = reach(V::ZERO);
+            let (min, max) = (
+                [target[0] - reach, target[2] - reach],
+                [target[0] + reach, target[2] + reach],
+            );
+            let mut walkable = false;
+            let mut work = HeightfieldWork3::default();
+            field.visit_triangles_counted(min, max, &mut work, |t, corners, _| {
+                walkable |= t != triangle
+                    && faces_up(corners)
+                    && distance_squared(target, corners) <= reach * reach;
+            });
+            count_terrain(work);
+            return walkable;
+        }
+        true
     }
 }
 
@@ -612,11 +655,140 @@ impl World {
         Some((body, mesh, triangle))
     }
 
-    /// The unit normal of the mesh triangle a query hit touched, on the contact's side.
-    pub(super) fn mesh_face_normal(&self, hit: &super::QueryHit) -> Option<V> {
-        let (_, mesh, triangle) = self.mesh_hit(hit)?;
-        let data = mesh.prepared.data();
-        let [a, b, c] = data.triangles[triangle as usize].map(|v| data.vertices[v as usize]);
+    /// The terrain's prepared geometry and the triangle a query hit touched, for a terrain hit.
+    fn terrain_hit(&self, hit: &super::QueryHit) -> Option<(&PreparedHeightfield3, u32)> {
+        let Some(super::RayFeature::HeightfieldTriangle(triangle)) = hit.feature else {
+            return None;
+        };
+        let Shape::Heightfield { terrain, .. } = self.bodies[self.index(hit.body).ok()?].shape
+        else {
+            return None;
+        };
+        Some((self.terrain(terrain), triangle))
+    }
+
+    /// A terrain reports one contact per cast, the triangle met first, so a face too steep to
+    /// stand on can hide the walkable face beside it that a character rests on (mmorpg#1580):
+    /// on the edge where a steep face meets a walkable one, the slide stops on the walkable
+    /// face's contact while a straight-down cast meets the steep face a hair earlier. For such a
+    /// `hit` of `cast`, this is the contact of the capsule's nearer end with the walkable
+    /// triangles of the same terrain within the cast's reach, as the slide judges a contact:
+    /// the closest point on a triangle facing up by at least `min_up`, whose contact normal
+    /// does too. The nearest straight down (contact separation over its normal's rise) wins,
+    /// ties to the lower triangle id; it is returned as a hit of the cast whose target point is
+    /// that closest point at the cast's start, at no greater fraction than `hit`'s (a snap to it
+    /// stops at the steep face). `None` when there is none, or when `cast` is not
+    /// a capsule cast straight down. It reads only the pose and the terrain, so a move and a
+    /// consumer's own cast from the same pose agree.
+    pub(super) fn terrain_support(
+        &self,
+        hit: &super::QueryHit,
+        cast: super::ShapeCast,
+        min_up: Real,
+    ) -> Option<super::QueryHit> {
+        let (field, _) = self.terrain_hit(hit)?;
+        let Shape::Capsule {
+            half_segment,
+            radius,
+        } = cast.pose.shape
+        else {
+            return None;
+        };
+        let reach = -cast.displacement.1;
+        if cast.displacement.0 != 0.0 || cast.displacement.2 != 0.0 || reach <= 0.0 {
+            return None;
+        }
+        let f = |v: V| [v.0, v.1, v.2].map(f64::from);
+        let axis = cast.pose.orientation.rotate(V::Y) * half_segment;
+        let ends = [f(cast.pose.position - axis), f(cast.pose.position + axis)];
+        let (radius, reach, min_up) = (f64::from(radius), f64::from(reach), f64::from(min_up));
+        // A contact within reach lies at most the radius plus the reach sideways of an end.
+        let span = radius + reach;
+        let min = [
+            ends[0][0].min(ends[1][0]) - span,
+            ends[0][2].min(ends[1][2]) - span,
+        ];
+        let max = [
+            ends[0][0].max(ends[1][0]) + span,
+            ends[0][2].max(ends[1][2]) + span,
+        ];
+        // Drop straight down to the contact, triangle, contact normal, point, separation.
+        type Contact = (f64, u32, [f64; 3], [f64; 3], f64);
+        let mut best: Option<Contact> = None;
+        let mut work = HeightfieldWork3::default();
+        field.visit_triangles_counted(min, max, &mut work, |id, triangle, n| {
+            if n[1] < min_up {
+                return;
+            }
+            for end in ends {
+                // An end at or below the face's plane does not rest on it.
+                if dot(sub(end, triangle[0]), n) <= 0.0 {
+                    continue;
+                }
+                let point = closest_point(end, triangle);
+                let toward = sub(end, point);
+                let distance = dot(toward, toward).sqrt();
+                // An end on the face has no contact normal (and lies below no plane above).
+                if distance <= 0.0 {
+                    continue;
+                }
+                let normal = toward.map(|x| x / distance);
+                if normal[1] < min_up {
+                    continue;
+                }
+                let separation = distance - radius;
+                let drop = separation.max(0.0) / normal[1];
+                if drop <= reach && best.is_none_or(|(d, i, ..)| (drop, id) < (d, i)) {
+                    best = Some((drop, id, normal, point, separation));
+                }
+            }
+        });
+        count_terrain(work);
+        let (drop, triangle, normal, point, separation) = best?;
+        let narrow = |p: [f64; 3]| {
+            V(
+                primitive::nearest(p[0]),
+                primitive::nearest(p[1]),
+                primitive::nearest(p[2]),
+            )
+        };
+        let normal = narrow(normal);
+        // Never farther straight down than the steep face the cast met first: snapping to the
+        // support must not sink the capsule into that face.
+        let fraction = primitive::round_down(drop / reach).clamp(0.0, hit.fraction);
+        let starts_overlapping = separation < 0.0;
+        let separation = if starts_overlapping {
+            primitive::round_down(separation)
+        } else {
+            0.0
+        };
+        let target_point = narrow(point);
+        Some(super::QueryHit {
+            body: hit.body,
+            child: None,
+            feature: Some(super::RayFeature::HeightfieldTriangle(triangle)),
+            fraction,
+            distance: cast.displacement.length() * fraction,
+            normal,
+            query_point: target_point + normal * separation,
+            target_point,
+            separation,
+            starts_overlapping,
+            support_velocity: V::ZERO,
+            sensor: hit.sensor,
+        })
+    }
+
+    /// The unit normal of the mesh or terrain triangle a query hit touched, on the contact's
+    /// side.
+    pub(super) fn face_normal(&self, hit: &super::QueryHit) -> Option<V> {
+        let [a, b, c] = if let Some((_, mesh, triangle)) = self.mesh_hit(hit) {
+            let data = mesh.prepared.data();
+            data.triangles[triangle as usize].map(|v| data.vertices[v as usize])
+        } else {
+            let (field, triangle) = self.terrain_hit(hit)?;
+            field.triangle_vertices(triangle)?
+        };
         let n = cross(sub(b, a), sub(c, a));
         let side = [hit.normal.0, hit.normal.1, hit.normal.2].map(f64::from);
         let sign = if dot(n, side) < 0.0 { -1.0 } else { 1.0 } / dot(n, n).sqrt();

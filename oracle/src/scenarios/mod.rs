@@ -46,9 +46,11 @@ pub mod terrain;
 #[cfg(feature = "rapier")]
 mod upright_queries;
 
+pub mod terrain_crease;
 pub mod terrain_seam;
 
 pub mod rigid_mesh;
 
 pub mod brook_edge;
 pub mod crease;
+pub mod steep_jump;
