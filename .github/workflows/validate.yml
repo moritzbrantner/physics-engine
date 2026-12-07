@@ -57,7 +57,7 @@ jobs:
           node-version: lts/*
 
       - name: Run fast tier
-        uses: moritzbrantner/coding-tooling@5178a1829fbab2559bf68c4fe522a72733cd4a6c # main
+        uses: moritzbrantner/coding-tooling@10e2c60e32100f8219cfed678436d091b75d2d36 # main
         with:
           tier: fast
           install-mode: none
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: moritzbrantner/coding-tooling
-          ref: 5178a1829fbab2559bf68c4fe522a72733cd4a6c # main
+          ref: 10e2c60e32100f8219cfed678436d091b75d2d36 # main
           path: .coding-tooling-src
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -129,7 +129,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: moritzbrantner/coding-tooling
-          ref: 5178a1829fbab2559bf68c4fe522a72733cd4a6c # main
+          ref: 10e2c60e32100f8219cfed678436d091b75d2d36 # main
           path: .coding-tooling-src
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
