@@ -236,6 +236,7 @@ pub fn all() -> Vec<Scenario> {
         scenarios::terrain::scenario(),
         scenarios::terrain_seam::scenario(),
         scenarios::terrain_crease::scenario(),
+        scenarios::terrain_ridge::scenario(),
         scenarios::terrain::scenario_holes(),
         scenarios::mmorpg_tick::scenario(),
         scenarios::arpg_tick::scenario(),
