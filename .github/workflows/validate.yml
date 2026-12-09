@@ -153,7 +153,7 @@ jobs:
       actions: read
       contents: read
       packages: read
-    uses: moritzbrantner/reusable-workflows/.github/workflows/build-artifact.yml@1b2d816a3ffc63312df65fa80509e1042a18a62a # main
+    uses: moritzbrantner/reusable-workflows/.github/workflows/build-artifact.yml@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
     with:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
       artifact_key: physics-engine-pages-v1
@@ -170,7 +170,7 @@ jobs:
     needs: [docs-scope, tests, work-contracts, oracle, build-pages]
     runs-on: ubuntu-latest
     steps:
-      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@1b2d816a3ffc63312df65fa80509e1042a18a62a # main
+      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
         with:
           needs: ${{ toJSON(needs) }}
           required: '["docs-scope", "tests", "work-contracts", "oracle", "build-pages"]'
