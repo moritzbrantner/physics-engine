@@ -1260,6 +1260,67 @@ fn moving_a_static_body_rechecks_its_neighbourhood_not_the_crowd() {
     );
 }
 
+/// Moving a static body in place leaves the characters standing out of its reach their kept
+/// support outcome (#633): the zero-motion batch after it makes no shape query for them.
+/// Before, the move voided every kept outcome, so each standing character cast for support
+/// again (MMORPG: one moving hoist, every standing creature of the zone, each tick it moved).
+#[test]
+fn moving_a_static_body_leaves_standing_characters_their_support() {
+    let mut samples = Vec::new();
+    let mut out: Vec<CharacterMoveResult> = Vec::new();
+    for (log2, m) in placement_points() {
+        let mut w = town(log2);
+        let settings = w.character_settings();
+        let ids: Vec<_> = (0..m as usize)
+            .map(|c| {
+                let p = cell(c % 8, c / 8) + V(0.0, BOX + 0.3 + settings.offset, 0.0);
+                let mut body = Body::keyed(1_000_000 + c as u64, Shape::capsule(0.2, 0.1), p, 1.0);
+                body.external = true;
+                let id = w.add_body(body).unwrap();
+                w.add_character(id, settings).unwrap();
+                id
+            })
+            .collect();
+        let rest: Vec<_> = ids
+            .iter()
+            .map(|&body| CharacterMove {
+                body,
+                desired: V::ZERO,
+                exclude: None,
+                autostep: None,
+            })
+            .collect();
+        w.move_characters(&rest, &mut out).unwrap();
+        assert!(out.iter().all(|r| r.grounded), "standing on the boxes");
+        let first = out.clone();
+        // The town's last box: the far corner, away from the crowd's rows.
+        let platform = w.body_id((1u64 << log2) - 1).unwrap();
+        let p = w.body(platform).unwrap().position + V(0.0, 0.001, 0.0);
+        let (n, e, f) = counted(|| {
+            w.set_static_position(platform, p).unwrap();
+            w.move_characters(&rest, &mut out).unwrap();
+        });
+        assert_eq!(out, first);
+        samples.push((
+            vec![("bodies", 1u64 << log2), ("characters", m)],
+            vec![
+                ("tree-nodes", n),
+                ("exact-tests", e),
+                ("full-scan-bodies", f),
+            ],
+        ));
+    }
+    judge(
+        "place-static-standing",
+        &samples,
+        &[
+            ("tree-nodes", "bodies", "constant"),
+            ("exact-tests", "", "zero"),
+            NO_FULL_SCAN,
+        ],
+    );
+}
+
 fn terrain(cells: usize) -> World {
     let mut w = World::new(Config {
         gravity: V::ZERO,
