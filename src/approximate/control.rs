@@ -198,11 +198,14 @@ impl World {
         if !self.scene.warm_start && solid {
             wake.extend(self.sleepers_within(&self.bodies[i], self.scene.contact_slop * 2.0));
         }
+        // The public revision changes; the still revision does not: the kept zero-motion
+        // outcomes are dropped below, only within reach of the body's bounds (#633).
         self.static_revision += 1;
         let body = &mut self.bodies[i];
         let before = body.cached_bounds;
         body.position = position;
         body.cached_bounds = contact::bounds(body);
+        let after = body.cached_bounds;
         self.bookkeeping.poses_changed();
         if self.query_tree.current(self.bookkeeping.generation) {
             self.query_tree.moved(&self.bodies[i]);
@@ -213,6 +216,27 @@ impl World {
         }
         self.wake_orders(wake);
         self.body_placed(id);
+        // One lookup over both bounds when they overlap (a platform's small move), else one each.
+        let apart = (before.0.0 > after.1.0 || after.0.0 > before.1.0)
+            || (before.0.1 > after.1.1 || after.0.1 > before.1.1)
+            || (before.0.2 > after.1.2 || after.0.2 > before.1.2);
+        if apart {
+            self.still_changed_within(before);
+            self.still_changed_within(after);
+        } else {
+            self.still_changed_within((
+                Vector(
+                    before.0.0.min(after.0.0),
+                    before.0.1.min(after.0.1),
+                    before.0.2.min(after.0.2),
+                ),
+                Vector(
+                    before.1.0.max(after.1.0),
+                    before.1.1.max(after.1.1),
+                    before.1.2.max(after.1.2),
+                ),
+            ));
+        }
         Ok(())
     }
     /// Replaces a body's collision layers, as Rapier's `Collider::set_collision_groups`; the
@@ -265,6 +289,7 @@ impl World {
         }
         self.bodies[i].layers = layers;
         self.static_revision += u64::from(self.bodies[i].is_static());
+        self.still_revision += u64::from(self.bodies[i].is_static());
         if solid {
             wake.extend(self.sleepers_touching(&self.bodies[i]));
         }

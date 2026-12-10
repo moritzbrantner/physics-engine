@@ -255,6 +255,10 @@ pub struct World {
     kinematic_poses: Vec<(u64, Vector, Quaternion)>,
     /// [`World::static_revision`].
     static_revision: u64,
+    /// [`World::static_revision`] without the moves of [`World::set_static_position`]: what a
+    /// zero-motion character move's kept outcome is keyed by (#526). A moved static body
+    /// drops the outcomes kept within its reach instead (#633).
+    still_revision: u64,
     /// Live bodies with [`Body::additional_solver_iterations`] above zero. While zero, the
     /// solver never looks for elevated islands.
     elevated_bodies: usize,
@@ -369,6 +373,7 @@ impl World {
             joints: joint::Joints::default(),
             kinematic_poses: Vec::new(),
             static_revision: 0,
+            still_revision: 0,
             elevated_bodies: 0,
             force_failure: None,
         })
@@ -403,14 +408,18 @@ impl World {
     /// increases. Dynamic and external (kinematic, character) bodies never change it, nor do
     /// steps that leave static bodies alone. A query result that admits only static bodies, from
     /// a pose the caller keeps, therefore stands while the revision is unchanged (MMORPG's
-    /// ground probes; zero-motion character moves reuse their support test the same way, #526).
+    /// ground probes). Zero-motion character moves reuse their support test the same way
+    /// (#526), except that a static body moved in place costs only the characters within its
+    /// reach their kept outcome (#633).
     /// Compare revisions of one world only: [`World::new`] and a checkpoint restore start at 0.
     pub fn static_revision(&self) -> u64 {
         self.static_revision
     }
-    /// Static geometry changed ([`World::static_revision`]).
+    /// Static geometry changed ([`World::static_revision`]): a static body was added or
+    /// removed, so every kept zero-motion outcome is void too.
     pub(super) fn static_changed(&mut self, body: &Body) {
         self.static_revision += u64::from(body.is_static());
+        self.still_revision += u64::from(body.is_static());
     }
     pub fn is_quiescent(&self) -> bool {
         self.bookkeeping.activity.count == 0

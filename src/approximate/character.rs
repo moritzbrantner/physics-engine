@@ -201,6 +201,10 @@ pub(super) struct Characters {
     /// The latest zero-motion move's support outcome, reused by the next zero-motion move from
     /// the same verified pose while nothing it depends on changed (#526).
     still: Vec<Option<StillMove>>,
+    /// The farthest beyond a character's bounds that the tests behind any kept outcome reached
+    /// (#633): its support cast below it and its inflated ground-contact probe all round. It
+    /// only grows, so it bounds every outcome in `still`.
+    still_reach: Real,
     /// The character's rope ([`World::tether_character`]).
     tether: Vec<Option<Tether>>,
     /// How many characters hold a tether (checkpoints reject a world with any).
@@ -220,14 +224,19 @@ const DIRTY: (u64, u64) = (u64::MAX, u64::MAX);
 /// What a zero-motion move from a verified clear pose found below the character, and the key
 /// it holds for (#526). Such a move neither slides nor depenetrates, and its support and ground
 /// contact tests admit only static bodies, so it is a function of the exact pose, the move's
-/// exclusion and the static geometry: the layout generation and [`World::static_revision`]
-/// cover the latter. Only a move that did not snap is kept (it left the pose unchanged).
+/// exclusion and the static geometry. The layout generation and the world's still revision
+/// cover static bodies added, removed or given other layers; a static body moved in place
+/// ([`World::set_static_position`]) drops only the outcomes kept within reach of its bounds
+/// before and after the move (`World::still_changed_within`, #633), because the tests of a
+/// character farther off cannot see it. Only a move that did not snap is kept (it left the
+/// pose unchanged).
 #[derive(Clone, Copy, Debug)]
 struct StillMove {
     /// The pose bitwise: position, orientation, then the capsule's half segment and radius.
     pose: [u32; 9],
     exclude: Option<BodyId>,
     generation: u64,
+    /// The world's still revision the outcome was found at.
     revision: u64,
     support: Option<BodyId>,
     ground_contact: bool,
@@ -726,6 +735,45 @@ impl World {
         self.characters.nearby = nearby;
     }
 
+    /// A static body moved from or to the bounds `(lo, hi)` (#633): the characters within
+    /// reach of them forget their kept zero-motion outcome, whose support and ground-contact
+    /// tests could have seen the body there. A character farther off keeps its outcome: those
+    /// tests reach at most `still_reach` beyond its bounds, and the lookup pads by twice that.
+    /// One descent of the moving-body tree (every character when the query tree is stale).
+    pub(super) fn still_changed_within(&mut self, (lo, hi): (V, V)) {
+        if self.characters.still_reach == 0.0 {
+            // No outcome was ever kept (planar characters keep none): nothing to forget.
+            return;
+        }
+        if !self.query_tree.current(self.bookkeeping.generation) {
+            // Unreachable through the public API: every mutator keeps the tree current (#414).
+            debug_assert!(false, "query tree stale outside a step");
+            crate::work::add(
+                crate::work::Counter::FullScanBodies,
+                self.characters.ids.len() as u64,
+            );
+            self.characters.still.fill(None);
+            return;
+        }
+        let pad = 2.0 * self.characters.still_reach;
+        let mut nearby = std::mem::take(&mut self.characters.nearby);
+        nearby.clear();
+        let nodes = self.query_tree.visit_moving_aabb(
+            spatial_kernels::Aabb {
+                min: [lo.0 - pad, lo.1 - pad, lo.2 - pad],
+                max: [hi.0 + pad, hi.1 + pad, hi.2 + pad],
+            },
+            |leaf| nearby.push(self.bodies[self.slot_index(leaf.id)].id),
+        );
+        crate::work::add(crate::work::Counter::TreeNodes, nodes as u64);
+        for &other in &nearby {
+            if let Some(slot) = self.characters.slot(other) {
+                self.characters.still[slot] = None;
+            }
+        }
+        self.characters.nearby = nearby;
+    }
+
     fn character_pose(&self, id: BodyId) -> Result<QueryPose, Error> {
         let b = &self.bodies[self.index(id)?];
         Ok(QueryPose {
@@ -1099,7 +1147,7 @@ impl World {
             && result.depenetration == V::ZERO
             && self.characters.verified_clear[slot] == Some((pose, self.elapsed)))
         .then(|| StillMove::key(pose));
-        let (exclude, revision) = (self.characters.exclude[slot], self.static_revision);
+        let (exclude, revision) = (self.characters.exclude[slot], self.still_revision);
         if let Some(key) = still
             && let Some(last) = self.characters.still[slot].filter(|last| {
                 last.pose == key
@@ -1422,6 +1470,11 @@ impl World {
                     support,
                     ground_contact: result.ground_contact,
                 });
+        if self.characters.still[slot].is_some() {
+            // What the outcome's tests saw beyond the character: the support cast's reach
+            // below it, the ground-contact probe's prediction all round (#633).
+            self.characters.still_reach = self.characters.still_reach.max(reach.max(predict));
+        }
         // Keep the inter-character separation hint. Static penetration is checked
         // independently from the physical pose on the next move.
         self.characters
@@ -1611,6 +1664,69 @@ mod still_tests {
             "{what}"
         );
         out[0]
+    }
+
+    /// A static body moved in place costs only the characters within its reach their kept
+    /// outcome (#633): one far off keeps it, one whose support it is finds its ground again.
+    #[test]
+    fn a_moved_static_body_drops_only_the_outcomes_in_its_reach() {
+        let (mut world, id, floor, _) = sample();
+        let far = world
+            .add_body(Body::keyed(
+                3,
+                Shape::Box(V(0.5, 0.5, 0.5)),
+                V(40.0, 0.5, 0.0),
+                0.0,
+            ))
+            .unwrap();
+        let still = CharacterMove {
+            body: id,
+            desired: V::ZERO,
+            exclude: None,
+            autostep: None,
+        };
+        let first = compare(&mut world, still, "first");
+        assert!(first.grounded && first.support == Some(floor));
+        let slot = id.slot() as usize;
+        let kept = world.characters.still[slot].expect("kept");
+        // A poisoned outcome shows whether the next move reused it.
+        let poison = |world: &mut World| {
+            world.characters.still[slot] = Some(StillMove {
+                support: None,
+                ..kept
+            });
+        };
+        let mut out = Vec::new();
+
+        // The far box moves: the public revision changes, the kept outcome stands.
+        let revision = world.static_revision();
+        poison(&mut world);
+        world.set_static_position(far, V(40.0, 0.6, 0.0)).unwrap();
+        assert!(world.static_revision() > revision);
+        world.move_characters(&[still], &mut out).unwrap();
+        assert_eq!(out[0].support, None, "reused across a far static move");
+        world.characters.still[slot] = Some(kept);
+        compare(&mut world, still, "after the far move");
+
+        // The far box comes to stand against the character's side, then leaves again: both
+        // its new and its old bounds drop the outcome.
+        poison(&mut world);
+        world.set_static_position(far, V(0.81, STAND, 0.0)).unwrap();
+        assert!(world.characters.still[slot].is_none(), "moved into reach");
+        let beside = compare(&mut world, still, "beside");
+        assert!(beside.grounded && beside.support == Some(floor));
+        poison(&mut world);
+        world.set_static_position(far, V(40.0, 0.5, 0.0)).unwrap();
+        assert!(world.characters.still[slot].is_none(), "moved out of reach");
+        compare(&mut world, still, "left alone again");
+
+        // Its own floor sinks from under it: the outcome is found again, without support.
+        compare(&mut world, still, "kept again");
+        poison(&mut world);
+        world.set_static_position(floor, V(0.0, -0.8, 0.0)).unwrap();
+        assert!(world.characters.still[slot].is_none(), "its floor moved");
+        let fallen = compare(&mut world, still, "floor sunk");
+        assert!(!fallen.grounded);
     }
 
     #[test]

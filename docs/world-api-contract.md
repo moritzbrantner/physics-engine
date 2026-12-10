@@ -329,8 +329,11 @@ zero-motion moves). Other characters are always separated by the batch (below).
 A zero-motion move (desired motion within a thousandth of `offset`) from a pose already verified
 clear, which therefore neither slides nor depenetrates, reuses the last such move's `grounded`,
 `support` and `ground_contact` exactly while its bitwise pose, `exclude`, the layout generation
-and `static_revision()` are unchanged and that move did not snap (#526): those tests admit only
-static bodies, so nothing else can change them. A repeated batch then makes no shape query; after
+and the static geometry it can see are unchanged and that move did not snap (#526): those tests
+admit only static bodies, so nothing else can change them. A static body added, removed or given
+other layers voids every kept outcome; one moved in place by `set_static_position` voids only
+those of the characters within reach of its bounds before or after the move (#633), so a moving
+platform costs the characters standing elsewhere nothing. A repeated batch then makes no shape query; after
 a step only the overlap check that re-verifies the pose runs. The kept outcome is derived per
 character slot, cleared when a character is added or removed, absent after a checkpoint restore,
 and not checkpointed.
@@ -416,8 +419,9 @@ pending target is not checkpointed (`CheckpointError::PendingKinematicPose`). Th
 `rotating-kinematic` oracle scenario covers it.
 `set_static_position` moves a static body (mass 0, not external; not a halfspace or heightfield)
 in place, as Rapier moves a fixed collider (moving platforms): the layout stays valid, sleeping
-bodies it was in contact with or now touches wake, and characters it now reaches check for overlap
-again. Characters are not carried; the consumer adds a platform's displacement to its riders' moves
+bodies it was in contact with or now touches wake, characters it now reaches check for overlap
+again, and characters within reach of where it was or is find their support again on their next
+zero-motion move (#633). Characters are not carried; the consumer adds a platform's displacement to its riders' moves
 (MMORPG's adapter, the `platforms` oracle scenario).
 `static_revision() -> u64` changes whenever static geometry a query can see changes: a static body
 (mass 0, not external; halfspaces, heightfields, meshes and hulls included) is added or removed
