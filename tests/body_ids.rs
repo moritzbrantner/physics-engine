@@ -90,3 +90,24 @@ fn ties_follow_keys_not_insertion_or_slot_history() {
         assert_eq!(keys, [1, 2, 3]);
     }
 }
+
+#[test]
+fn the_unassigned_handle_never_names_a_tombstone() {
+    use physics_engine::BodyId;
+    let mut w = world();
+    let first = w
+        .add_body(Body::new(Shape::Sphere(0.5), V::ZERO, 1.0))
+        .unwrap();
+    let last = w
+        .add_body(Body::new(Shape::Sphere(0.5), V::X * 5.0, 1.0))
+        .unwrap();
+    w.remove_body(first).unwrap();
+    assert!(w.body(BodyId::NONE).is_none());
+    assert_eq!(
+        w.add_force(BodyId::NONE, V::X),
+        Err(Error::MissingBody(BodyId::NONE))
+    );
+    assert!(w.remove_body(BodyId::NONE).is_none());
+    assert_eq!(w.body_count(), 1);
+    assert_eq!(w.body(last).unwrap().position, V::X * 5.0);
+}

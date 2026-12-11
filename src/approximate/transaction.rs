@@ -230,6 +230,7 @@ impl Journal {
     pub fn rollback(&mut self, world: &mut World) {
         // Membership first, then before-images by stable identity: retirement
         // can shift every later storage index during an earlier substep.
+        let mut first_restored = world.bodies.len();
         for body in self.removed.drain(..) {
             world.static_changed(&body);
             world.elevated_bodies += usize::from(body.additional_solver_iterations > 0);
@@ -238,7 +239,9 @@ impl Journal {
                 .binary_search_by_key(&body.order, |b| b.order)
                 .expect_err("retired body is absent during this step");
             world.bodies.insert(index, body);
+            first_restored = first_restored.min(index);
         }
+        world.shift_slots(first_restored);
         for (id, motion) in self.motion.drain(..) {
             let index = world
                 .index(id)

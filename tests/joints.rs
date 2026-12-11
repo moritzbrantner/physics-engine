@@ -316,3 +316,39 @@ fn worlds_with_joints_are_not_checkpointed() {
     w.remove_joint(j).unwrap();
     assert!(w.checkpoint(context).is_ok());
 }
+
+#[test]
+fn without_warm_start_an_impulse_wakes_the_joint_and_touching_sleepers() {
+    for storage in [BodyStorage::Ordered, BodyStorage::Indexed] {
+        let mut w = World::new(Config {
+            warm_start: false,
+            body_storage: storage,
+            gravity: Vector::ZERO,
+            ..Config::default()
+        })
+        .unwrap();
+        let root = load(&mut w, 30, Vector::ZERO);
+        let joined = load(&mut w, 2, Vector::X * 4.0);
+        let touching = load(&mut w, 1, Vector::X * 4.5);
+        let distant = load(&mut w, 0, Vector::X * 8.0);
+        let joint = w.add_joint(DistanceJoint::rope(root, joined, 5.0)).unwrap();
+        assert_eq!(
+            physics_engine::approximate::JointId::from_bits(joint.to_bits()),
+            joint
+        );
+        for id in [root, joined, touching, distant] {
+            w.set_sleeping(id, true).unwrap();
+        }
+        // An Indexed insert after the sleep transition can leave storage out of order.
+        let extra = load(&mut w, 4, Vector::X * 12.0);
+        w.apply_impulse(root, Vector::X * 10.0, Vector::ZERO)
+            .unwrap();
+        for id in [root, joined, touching] {
+            assert!(!w.is_sleeping(id));
+        }
+        assert!(w.is_sleeping(distant));
+        w.step(DT).unwrap();
+        assert!((w.body(root).unwrap().velocity.0 - 1.0).abs() < 1e-5);
+        assert_eq!(w.body(extra).unwrap().velocity, Vector::ZERO);
+    }
+}

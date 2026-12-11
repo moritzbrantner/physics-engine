@@ -14,6 +14,10 @@ pub(super) struct ParkedContacts {
     reversed: BTreeSet<Pair>,
 }
 
+fn side_range(order: Order) -> std::ops::RangeInclusive<Pair> {
+    (order, Order(0))..=(order, Order(u128::MAX))
+}
+
 impl ParkedContacts {
     pub fn is_empty(&self) -> bool {
         self.pairs.is_empty()
@@ -21,8 +25,19 @@ impl ParkedContacts {
     pub fn len(&self) -> usize {
         self.pairs.len()
     }
+    #[cfg(feature = "checkpoints")]
     pub fn iter(&self) -> impl Iterator<Item = (&Pair, &Vec<CachedPoint>)> {
         self.pairs.iter()
+    }
+    /// The body's own contacts, whether it is the lower or higher side.
+    pub fn for_body(&self, order: Order) -> impl Iterator<Item = (&Pair, &Vec<CachedPoint>)> {
+        self.pairs
+            .range(side_range(order))
+            .chain(self.reversed.range(side_range(order)).map(|&(b, a)| {
+                self.pairs
+                    .get_key_value(&(a, b))
+                    .expect("indexed parked pair")
+            }))
     }
     pub fn keys(&self) -> impl Iterator<Item = &Pair> {
         self.pairs.keys()
@@ -43,15 +58,14 @@ impl ParkedContacts {
     }
     /// Removes every pair of `order`: O(its pairs · log parked).
     pub fn drain_body(&mut self, order: Order, mut each: impl FnMut(Pair, Vec<CachedPoint>)) {
-        let (low, high) = (Order(0), Order(u128::MAX));
         let lower: Vec<Pair> = self
             .pairs
-            .range((order, low)..=(order, high))
+            .range(side_range(order))
             .map(|(key, _)| *key)
             .collect();
         let higher: Vec<Pair> = self
             .reversed
-            .range((order, low)..=(order, high))
+            .range(side_range(order))
             .map(|&(b, a)| (a, b))
             .collect();
         for key in lower.into_iter().chain(higher) {

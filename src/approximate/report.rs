@@ -110,6 +110,8 @@ pub(super) struct ImpulseRecord {
     pub key: (Order, Order),
     pub ids: (BodyId, BodyId),
     pub children: [u32; 2],
+    /// Largest individual contribution and its unit normal, first on ties.
+    pub strongest: (Real, Vector),
     pub impulse: Real,
     pub normal: Vector,
     pub point: Vector,

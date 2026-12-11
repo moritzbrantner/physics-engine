@@ -1237,3 +1237,37 @@ impl World {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spatial_kernels::Aabb;
+
+    #[test]
+    fn a_target_moving_to_the_unbounded_list_leaves_no_stale_swept_leaf() {
+        let near = Aabb {
+            min: [0.0; 3],
+            max: [1.0; 3],
+        };
+        let far = Aabb {
+            min: [9.0; 3],
+            max: [10.0; 3],
+        };
+        let mut moving = MovingIndex {
+            tree: bvh_kernels::DynamicAabbTree::new(0.0),
+            leaves: vec![None; 2],
+        };
+        moving.set(0, near);
+        moving.set(1, near);
+        moving.remove(0);
+        moving.remove(0);
+        assert!(moving.bounds(0).is_none());
+        let mut hits = Vec::new();
+        moving.visit(near, |b| hits.push(b.id));
+        assert_eq!(hits, [1]);
+        moving.set(0, far);
+        hits.clear();
+        moving.visit(far, |b| hits.push(b.id));
+        assert_eq!(hits, [0]);
+    }
+}

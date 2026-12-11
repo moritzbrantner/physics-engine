@@ -127,6 +127,8 @@ pub struct Checkpoint {
     /// Live heightfields in terrain order: terrain index and geometry fingerprint. Heights are
     /// consumer content: restore takes their descriptions and checks them against these.
     heightfields: Vec<(u32, [u8; 32])>,
+    /// Derived during validation; body positions in this immutable snapshot.
+    surface_bodies: SurfaceBodies,
     /// Canonical hull vertices in original allocation-slot order. Unlike a heightfield, a
     /// small authored rock proxy is inline in the opt-in checkpoint; zero vertices = removed.
     hulls: Vec<Option<Vec<Vector>>>,
@@ -137,6 +139,13 @@ pub struct Checkpoint {
     /// Contact stops the next successful step reports (`remove_body` removals and held
     /// impacts), in the order they happened: pair orders and the pair's ids at that moment.
     pending_stops: Vec<PendingStop>,
+}
+
+#[derive(Clone, Debug)]
+struct SurfaceBodies {
+    /// (geometry slot, body position), sorted by slot, one entry per live surface.
+    terrains: Vec<(u32, usize)>,
+    hulls: Vec<(u32, usize)>,
 }
 
 /// A pending contact stop: the pair's orders and its ids when it stopped (one side may be
@@ -228,7 +237,7 @@ impl World {
             self.next_serial,
             &pending_stops,
         )?;
-        validate_parts(
+        let surface_bodies = validate_parts(
             &bodies,
             terrain_slots,
             &heightfields,
@@ -246,6 +255,7 @@ impl World {
             slot_generations,
             next_serial: self.next_serial,
             terrain_slots,
+            surface_bodies,
             heightfields,
             meshes: self
                 .triangle_meshes
@@ -283,6 +293,8 @@ impl Checkpoint {
                             + data.triangles.capacity() * size_of::<[u32; 3]>()
                     })
                     .sum::<usize>()
+                + (self.surface_bodies.terrains.capacity() + self.surface_bodies.hulls.capacity())
+                    * size_of::<(u32, usize)>()
                 + self.heightfields.capacity() * size_of::<(u32, [u8; 32])>()
                 + self
                     .hulls
@@ -298,15 +310,15 @@ impl Checkpoint {
     /// The heightfield bodies whose descriptions [`Checkpoint::restore`] takes, in that order
     /// (the order the world added them).
     pub fn heightfield_bodies(&self) -> impl Iterator<Item = BodyId> + '_ {
-        self.heightfields.iter().map(|&(index, _)| {
-            self.bodies
-                .iter()
-                .find(
-                    |b| matches!(b.shape, Shape::Heightfield { terrain, .. } if terrain.0 == index),
-                )
-                .expect("validated heightfield body")
-                .id
-        })
+        self.surface_bodies
+            .terrains
+            .iter()
+            .map(|&(_, i)| self.surface_body(i).id)
+    }
+
+    fn surface_body(&self, index: usize) -> &Body {
+        crate::work::add(crate::work::Counter::CheckpointGeometryProbes, 1);
+        &self.bodies[index]
     }
 
     /// Consume the validated product into one new mutable authority. Orientation
@@ -333,13 +345,7 @@ impl Checkpoint {
         {
             let mismatch = CheckpointError::TerrainMismatch { index };
             let (prepared, centre, half) = terrain::prepare(desc).map_err(|_| mismatch)?;
-            let body = self
-                .bodies
-                .iter()
-                .find(
-                    |b| matches!(b.shape, Shape::Heightfield { terrain, .. } if terrain.0 == slot),
-                )
-                .expect("validated heightfield body");
+            let body = self.surface_body(self.surface_bodies.terrains[index].1);
             if prepared.fingerprint != fingerprint
                 || body.position != centre
                 || body.shape.half_extents() != half
@@ -348,24 +354,18 @@ impl Checkpoint {
             }
             terrains[slot as usize] = prepared;
         }
-        let mut hulls = Vec::with_capacity(self.hulls.len());
-        for (slot, vertices) in self.hulls.iter().enumerate() {
-            let prepared = if let Some(vertices) = vertices {
-                let prepared = convex_hull::PreparedConvexHull::new(vertices)
-                    .map_err(|_| CheckpointError::InvalidData)?;
-                let body = self.bodies.iter().find(|b| {
-                    matches!(b.shape, Shape::ConvexHull { hull, .. } if hull.0 as usize == slot)
-                }).ok_or(CheckpointError::InvalidData)?;
-                if body.shape.half_extents() != prepared.half_extents {
-                    return Err(CheckpointError::InvalidData);
-                }
-                Some(std::sync::Arc::new(convex_hull::PreparedHull::admitted(
-                    prepared,
-                )))
-            } else {
-                None
-            };
-            hulls.push(prepared);
+        let mut hulls = vec![None; self.hulls.len()];
+        for &(slot, index) in &self.surface_bodies.hulls {
+            let slot = slot as usize;
+            let vertices = self.hulls[slot].as_ref().expect("validated hull slot");
+            let prepared = convex_hull::PreparedConvexHull::new(vertices)
+                .map_err(|_| CheckpointError::InvalidData)?;
+            if self.surface_body(index).shape.half_extents() != prepared.half_extents {
+                return Err(CheckpointError::InvalidData);
+            }
+            hulls[slot] = Some(std::sync::Arc::new(convex_hull::PreparedHull::admitted(
+                prepared,
+            )));
         }
         let mut world = World::new(self.config).expect("checkpoint configuration was validated");
         world.terrains = terrains;
@@ -726,7 +726,7 @@ impl Checkpoint {
             return Err(CheckpointError::InvalidData);
         }
         validate(config, elapsed, last_h, &bodies, &cache)?;
-        validate_parts(
+        let surface_bodies = validate_parts(
             &bodies,
             terrain_slots,
             &heightfields,
@@ -753,6 +753,7 @@ impl Checkpoint {
             slot_generations,
             next_serial,
             terrain_slots,
+            surface_bodies,
             heightfields,
             meshes,
             hulls,
@@ -801,7 +802,7 @@ fn validate_parts(
     hulls: &[Option<Vec<Vector>>],
     halfspaces: &[BodyId],
     characters: &[SavedCharacter],
-) -> Result<(), CheckpointError> {
+) -> Result<SurfaceBodies, CheckpointError> {
     let invalid = Err(CheckpointError::InvalidData);
     let by_id = bodies
         .iter()
@@ -810,30 +811,24 @@ fn validate_parts(
     if by_id.len() != bodies.len() {
         return invalid;
     }
-    let mut terrain = bodies
-        .iter()
-        .filter_map(|b| match b.shape {
-            Shape::Heightfield { terrain, .. } => Some(terrain.0),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    terrain.sort_unstable();
+    let mut terrains = Vec::new();
+    let mut live_hulls = Vec::new();
+    for (index, b) in bodies.iter().enumerate() {
+        match b.shape {
+            Shape::Heightfield { terrain, .. } => terrains.push((terrain.0, index)),
+            Shape::ConvexHull { hull, .. } => live_hulls.push((hull.0, index)),
+            _ => {}
+        }
+    }
+    terrains.sort_unstable();
+    live_hulls.sort_unstable();
     if heightfields.windows(2).any(|w| w[0].0 >= w[1].0)
         || heightfields.last().is_some_and(|h| h.0 >= terrain_slots)
-        || !terrain.iter().eq(heightfields.iter().map(|h| &h.0))
-    {
-        return invalid;
-    }
-    let mut live_hulls = bodies
-        .iter()
-        .filter_map(|b| match b.shape {
-            Shape::ConvexHull { hull, .. } => Some(hull.0 as usize),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    live_hulls.sort_unstable();
-    if live_hulls.windows(2).any(|w| w[0] == w[1])
-        || !live_hulls.into_iter().eq(hulls
+        || !terrains
+            .iter()
+            .map(|t| t.0)
+            .eq(heightfields.iter().map(|h| h.0))
+        || !live_hulls.iter().map(|h| h.0 as usize).eq(hulls
             .iter()
             .enumerate()
             .filter_map(|(i, v)| v.as_ref().map(|_| i)))
@@ -866,7 +861,10 @@ fn validate_parts(
     {
         return invalid;
     }
-    Ok(())
+    Ok(SurfaceBodies {
+        terrains,
+        hulls: live_hulls,
+    })
 }
 
 /// Each pending stop names a pair in body order with two distinct ids from existing slots. A

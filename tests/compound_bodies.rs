@@ -467,3 +467,29 @@ fn centimetre_robots_tip_as_metre_ones() {
     assert!(tilt(&w, &centred, upright) < 0.01);
     assert!(tilt(&w, &off, tipping) > 1.0);
 }
+
+#[test]
+fn removing_a_support_wakes_only_the_compound_with_a_child_on_it() {
+    // Both compound bounds cover the support. Only the first has a child at its height.
+    let mut w = World::new(Config {
+        warm_start: false,
+        ..Config::default()
+    })
+    .unwrap();
+    let dumbbell = PreparedCompound::new(&[
+        CompoundChild::new(Shape::Sphere(0.25), -V::X, 1.0),
+        CompoundChild::new(Shape::Sphere(0.25), V::X, 1.0),
+    ])
+    .unwrap();
+    let support = w
+        .add_body(Body::new(Shape::Box(V(0.1, 0.1, 0.1)), V::ZERO, 0.0))
+        .unwrap();
+    let touching = place(&mut w, &dumbbell, 10, V(1.0, 0.35, 0.0));
+    let clear = place(&mut w, &dumbbell, 20, V(0.0, 0.35, 0.0));
+    for id in [touching, clear] {
+        w.set_sleeping(id, true).unwrap();
+    }
+    w.remove_bodies(&[support]).unwrap();
+    assert!(!w.is_sleeping(touching));
+    assert!(w.is_sleeping(clear));
+}

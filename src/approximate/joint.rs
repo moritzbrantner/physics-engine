@@ -73,6 +73,8 @@ pub(super) struct Record {
 pub(super) struct Joints {
     records: Vec<Record>,
     next: u64,
+    /// Stable ids resolve to the canonical pair even when insertions move its solver record.
+    keys: std::collections::BTreeMap<JointId, (Order, Order)>,
     /// Before-images of the impulses for a step's rollback.
     saved: Vec<Real>,
     /// The record of each joint row the current substep built.
@@ -118,12 +120,30 @@ impl Joints {
         }
     }
     fn find(&self, id: JointId) -> Option<usize> {
-        self.records.iter().position(|r| r.id == id)
+        self.record_index(id, &self.records, |r| (r.key, r.id))
+    }
+    pub(super) fn record_index<T>(
+        &self,
+        id: JointId,
+        records: &[T],
+        key: impl Fn(&T) -> ((Order, Order), JointId),
+    ) -> Option<usize> {
+        let target = (*self.keys.get(&id)?, id);
+        records
+            .binary_search_by_key(&target, |record| {
+                crate::work::add(crate::work::Counter::JointLookupProbes, 1);
+                key(record)
+            })
+            .ok()
+    }
+    pub(super) fn forget(&mut self, id: JointId) {
+        self.keys.remove(&id);
     }
     /// A new joint id, never reused within the world.
-    pub(super) fn issue(&mut self) -> JointId {
+    pub(super) fn issue(&mut self, key: (Order, Order)) -> JointId {
         let id = JointId(self.next);
         self.next += 1;
+        self.keys.insert(id, key);
         id
     }
     /// After revolute joints were added or removed: the pairs without contacts follow.
@@ -180,7 +200,7 @@ impl World {
         } else {
             (b.order, a.order)
         };
-        let id = self.joints.issue();
+        let id = self.joints.issue(key);
         // New ids are the largest: the joint goes after every joint of its pair.
         let at = self.joints.records.partition_point(|r| r.key <= key);
         self.joints.records.insert(
@@ -200,6 +220,7 @@ impl World {
     pub fn remove_joint(&mut self, id: JointId) -> Option<DistanceJoint> {
         let at = self.joints.find(id)?;
         let record = self.joints.records.remove(at);
+        self.joints.forget(id);
         self.bookkeeping.graph.dirty = true;
         self.wake_joined(record.key);
         Some(record.joint)
@@ -238,18 +259,19 @@ impl World {
             return;
         }
         let mut partners = Vec::new();
-        let mut keep = |key: (Order, Order)| {
+        let mut keep = |id, key: (Order, Order)| {
             crate::work::add(crate::work::Counter::JointRows, 1);
             if key.0 == order || key.1 == order {
+                self.joints.keys.remove(&id);
                 partners.push(if key.0 == order { key.1 } else { key.0 });
                 false
             } else {
                 true
             }
         };
-        self.joints.records.retain(|r| keep(r.key));
+        self.joints.records.retain(|r| keep(r.id, r.key));
         let revolute = self.joints.revolute.len();
-        self.joints.revolute.retain(|r| keep(r.key));
+        self.joints.revolute.retain(|r| keep(r.id, r.key));
         if self.joints.revolute.len() != revolute {
             self.joints.joined_changed();
         }
@@ -277,7 +299,7 @@ impl World {
             return roots;
         }
         let before = (self.joints.records.len(), self.joints.revolute.len());
-        let mut keep = |(a, b): (Order, Order)| {
+        let mut keep = |id, (a, b): (Order, Order)| {
             crate::work::add(crate::work::Counter::JointRows, 1);
             let (gone_a, gone_b) = (
                 orders.binary_search(&a).is_ok(),
@@ -288,10 +310,13 @@ impl World {
             } else if gone_b && !gone_a {
                 roots.push(a);
             }
+            if gone_a || gone_b {
+                self.joints.keys.remove(&id);
+            }
             !(gone_a || gone_b)
         };
-        self.joints.records.retain(|r| keep(r.key));
-        self.joints.revolute.retain(|r| keep(r.key));
+        self.joints.records.retain(|r| keep(r.id, r.key));
+        self.joints.revolute.retain(|r| keep(r.id, r.key));
         if self.joints.revolute.len() != before.1 {
             self.joints.joined_changed();
         }

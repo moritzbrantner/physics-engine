@@ -3938,6 +3938,553 @@
           "notes": "Leaves taken by rebuilds of the wide fixed-body tree (Counter::WideTreeLeaves). A resting piece is a fixed body added before one step and removed after it: it never joins the wide tree or counts towards dropping it, so a warm lane tick never rebuilds it, even where the pieces reach 1/16 of the town (the statics=512 points). Before, each such tick rebuilt the whole town's tree."
         }
       ]
+    },
+    {
+      "id": "body-handle-lookup",
+      "description": "One live lookup and three misses for a reused slot, a free slot and an out-of-range slot.",
+      "publicContract": "physics_engine::approximate::World::body",
+      "dimensions": {
+        "bodies": {
+          "description": "Bodies used to build the fixture."
+        },
+        "storage": {
+          "description": "1 for Ordered, 2 for Indexed."
+        }
+      },
+      "scalePoints": [
+        {
+          "bodies": 64,
+          "storage": 1
+        },
+        {
+          "bodies": 256,
+          "storage": 1
+        },
+        {
+          "bodies": 1024,
+          "storage": 1
+        },
+        {
+          "bodies": 4096,
+          "storage": 1
+        },
+        {
+          "bodies": 64,
+          "storage": 2
+        },
+        {
+          "bodies": 256,
+          "storage": 2
+        },
+        {
+          "bodies": 1024,
+          "storage": 2
+        },
+        {
+          "bodies": 4096,
+          "storage": 2
+        }
+      ],
+      "metrics": [
+        {
+          "name": "record-probes",
+          "unit": "records",
+          "signal": "operation-count",
+          "notes": "Only a matching live slot inspects its body record. Missing handles used to scan the entire arena.",
+          "growth": [
+            {
+              "dimension": "bodies",
+              "bound": "constant"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "awake-halfspace-removal",
+      "description": "Remove a half-space from an all-awake world with contact history disabled.",
+      "publicContract": "physics_engine::approximate::World::remove_body",
+      "dimensions": {
+        "bodies": {
+          "description": "Bodies used to build the fixture."
+        },
+        "storage": {
+          "description": "1 for Ordered, 2 for Indexed."
+        }
+      },
+      "scalePoints": [
+        {
+          "bodies": 64,
+          "storage": 1
+        },
+        {
+          "bodies": 256,
+          "storage": 1
+        },
+        {
+          "bodies": 1024,
+          "storage": 1
+        },
+        {
+          "bodies": 4096,
+          "storage": 1
+        },
+        {
+          "bodies": 64,
+          "storage": 2
+        },
+        {
+          "bodies": 256,
+          "storage": 2
+        },
+        {
+          "bodies": 1024,
+          "storage": 2
+        },
+        {
+          "bodies": 4096,
+          "storage": 2
+        }
+      ],
+      "metrics": [
+        {
+          "name": "sleeper-candidates",
+          "unit": "bodies",
+          "signal": "operation-count",
+          "notes": "The activity counts rule out sleepers before the unbounded plane searches for touching bodies.",
+          "budget": {
+            "max": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "awake-body-inputs",
+      "description": "Set velocity, apply an impulse, add force and set a medium after inserting an awake keyed body out of order.",
+      "publicContract": "physics_engine::approximate::World::{set_velocity,apply_impulse,add_force,set_medium}",
+      "dimensions": {
+        "bodies": {
+          "description": "Bodies used to build the fixture."
+        },
+        "storage": {
+          "description": "1 for Ordered, 2 for Indexed."
+        }
+      },
+      "scalePoints": [
+        {
+          "bodies": 64,
+          "storage": 1
+        },
+        {
+          "bodies": 256,
+          "storage": 1
+        },
+        {
+          "bodies": 1024,
+          "storage": 1
+        },
+        {
+          "bodies": 4096,
+          "storage": 1
+        },
+        {
+          "bodies": 64,
+          "storage": 2
+        },
+        {
+          "bodies": 256,
+          "storage": 2
+        },
+        {
+          "bodies": 1024,
+          "storage": 2
+        },
+        {
+          "bodies": 4096,
+          "storage": 2
+        }
+      ],
+      "metrics": [
+        {
+          "name": "order-comparisons",
+          "unit": "comparisons",
+          "signal": "operation-count",
+          "notes": "The validated slot is sufficient when there is no sleeping island to wake.",
+          "budget": {
+            "max": 0
+          }
+        },
+        {
+          "name": "storage-shifts",
+          "unit": "records",
+          "signal": "operation-count",
+          "notes": "An awake input no longer settles the indexed arena. The next step still settles it.",
+          "budget": {
+            "max": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "overlap-batch-partner",
+      "description": "One pair overlaps in a reversed batch of planar characters. Measure the search for that partner.",
+      "publicContract": "physics_engine::approximate::World::move_characters",
+      "dimensions": {
+        "characters": {
+          "description": "Characters in the submitted batch."
+        }
+      },
+      "scalePoints": [
+        {
+          "characters": 8
+        },
+        {
+          "characters": 16
+        },
+        {
+          "characters": 32
+        },
+        {
+          "characters": 64
+        },
+        {
+          "characters": 128
+        },
+        {
+          "characters": 256
+        }
+      ],
+      "metrics": [
+        {
+          "name": "batch-probes",
+          "unit": "entries",
+          "signal": "operation-count",
+          "notes": "A lower-bound search in the sorted batch replaces a linear scan for each overlap.",
+          "growth": [
+            {
+              "dimension": "characters",
+              "bound": "logarithmic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fixed-position-pass",
+      "description": "One post-integration correction pass with interpenetrating boxes and spheres over a flat triangle mesh and unrelated fixed boxes.",
+      "publicContract": "physics_engine::approximate::World::step",
+      "dimensions": {
+        "fixed": {
+          "description": "Fixed bodies including the mesh."
+        },
+        "movers": {
+          "description": "Awake bodies touching the mesh."
+        }
+      },
+      "scalePoints": [
+        {
+          "fixed": 16,
+          "movers": 4
+        },
+        {
+          "fixed": 32,
+          "movers": 4
+        },
+        {
+          "fixed": 64,
+          "movers": 4
+        },
+        {
+          "fixed": 128,
+          "movers": 4
+        },
+        {
+          "fixed": 32,
+          "movers": 2
+        },
+        {
+          "fixed": 32,
+          "movers": 8
+        },
+        {
+          "fixed": 32,
+          "movers": 16
+        }
+      ],
+      "metrics": [
+        {
+          "name": "bounds-tests",
+          "unit": "tests",
+          "signal": "operation-count",
+          "notes": "The optional pass tests each eligible moving body against the fixed index, rechecking after preceding corrections.",
+          "growth": [
+            {
+              "dimension": "fixed",
+              "bound": "linear"
+            },
+            {
+              "dimension": "movers",
+              "bound": "linear"
+            }
+          ]
+        },
+        {
+          "name": "contact-tests",
+          "unit": "tests",
+          "signal": "operation-count",
+          "notes": "Only the overlapping mesh reaches exact correction for each mover.",
+          "growth": [
+            {
+              "dimension": "fixed",
+              "bound": "constant"
+            },
+            {
+              "dimension": "movers",
+              "bound": "linear"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "joint-id-lookup",
+      "description": "Two hinge commands and four joint reads in a mixed world. Ropes are inserted in reverse pair order.",
+      "publicContract": "physics_engine::approximate::World::{set_revolute_motor,set_revolute_limits,revolute_joint,revolute_state,joint,joint_impulse}",
+      "dimensions": {
+        "joints": {
+          "description": "Joint pairs, each with a rope and a hinge."
+        }
+      },
+      "scalePoints": [
+        {
+          "joints": 8
+        },
+        {
+          "joints": 16
+        },
+        {
+          "joints": 32
+        },
+        {
+          "joints": 64
+        },
+        {
+          "joints": 128
+        },
+        {
+          "joints": 256
+        }
+      ],
+      "metrics": [
+        {
+          "name": "record-probes",
+          "unit": "records",
+          "signal": "operation-count",
+          "notes": "The live id index resolves the canonical body pair; binary search locates each record in solver order.",
+          "growth": [
+            {
+              "dimension": "joints",
+              "bound": "logarithmic"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "parked-support",
+      "description": "Query support for an unsupported body and for both sides of one sleeping contact.",
+      "publicContract": "physics_engine::approximate::World::has_support",
+      "dimensions": {
+        "parked": {
+          "description": "Independent sleeping sphere-on-box pairs."
+        }
+      },
+      "scalePoints": [
+        {
+          "parked": 8
+        },
+        {
+          "parked": 16
+        },
+        {
+          "parked": 32
+        },
+        {
+          "parked": 64
+        },
+        {
+          "parked": 128
+        },
+        {
+          "parked": 256
+        }
+      ],
+      "metrics": [
+        {
+          "name": "pair-visits",
+          "unit": "pairs",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "parked",
+              "bound": "constant"
+            }
+          ],
+          "notes": "The parked pair indexes select the contacts incident to each queried body. Active contacts still follow the contact-cache-traversal contract."
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-geometry-lookup",
+      "description": "Enumerate saved terrains and restore a decoded world containing unrelated bodies, terrains and hulls in reverse key order.",
+      "publicContract": "physics_engine::approximate::Checkpoint::{heightfield_bodies,restore}",
+      "dimensions": {
+        "plain": {
+          "description": "Unrelated primitive bodies."
+        },
+        "surfaces": {
+          "description": "Pairs of small heightfields and convex hulls."
+        }
+      },
+      "scalePoints": [
+        {
+          "plain": 16,
+          "surfaces": 4
+        },
+        {
+          "plain": 32,
+          "surfaces": 4
+        },
+        {
+          "plain": 64,
+          "surfaces": 4
+        },
+        {
+          "plain": 128,
+          "surfaces": 4
+        },
+        {
+          "plain": 32,
+          "surfaces": 2
+        },
+        {
+          "plain": 32,
+          "surfaces": 8
+        },
+        {
+          "plain": 32,
+          "surfaces": 16
+        }
+      ],
+      "metrics": [
+        {
+          "name": "body-probes",
+          "unit": "bodies",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "plain",
+              "bound": "constant"
+            },
+            {
+              "dimension": "surfaces",
+              "bound": "linear"
+            }
+          ],
+          "notes": "Geometry slot validation retains the matching body positions. Resolving each surface takes one body probe. Restore also prepares geometry and rebuilds body storage outside this metric."
+        }
+      ]
+    },
+    {
+      "id": "terrain-support",
+      "description": "Evaluate walkability and support for the same capsule hit at ordinary and zero slope limits. The second probe searches nearby terrain triangles.",
+      "publicContract": "physics_engine::approximate::World::{walkable_support,support_of}",
+      "dimensions": {
+        "terrainCells": {
+          "description": "Cells in the heightfield."
+        }
+      },
+      "scalePoints": [
+        {
+          "terrainCells": 1024
+        },
+        {
+          "terrainCells": 4096
+        },
+        {
+          "terrainCells": 16384
+        },
+        {
+          "terrainCells": 65536
+        }
+      ],
+      "metrics": [
+        {
+          "name": "triangle-tests",
+          "unit": "triangles",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "terrainCells",
+              "bound": "constant"
+            }
+          ],
+          "notes": "The fallback only visits triangles in the capsule probe footprint."
+        }
+      ]
+    },
+    {
+      "id": "sphere-hull-ccd",
+      "description": "Fire a CCD sphere through the first authored rock in a field of fixed hulls.",
+      "publicContract": "physics_engine::approximate::World::step",
+      "dimensions": {
+        "rocks": {
+          "description": "Fixed hulls at constant density."
+        }
+      },
+      "scalePoints": [
+        {
+          "rocks": 16
+        },
+        {
+          "rocks": 32
+        },
+        {
+          "rocks": 64
+        },
+        {
+          "rocks": 128
+        },
+        {
+          "rocks": 256
+        }
+      ],
+      "metrics": [
+        {
+          "name": "hull-planes",
+          "unit": "planes",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "rocks",
+              "bound": "constant"
+            }
+          ],
+          "notes": "Only nearby hulls reach the exact swept sphere test."
+        },
+        {
+          "name": "sweep-queries",
+          "unit": "queries",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "rocks",
+              "bound": "constant"
+            }
+          ],
+          "notes": "The projectile encounters the same local geometry at every size."
+        }
+      ]
     }
   ]
 }

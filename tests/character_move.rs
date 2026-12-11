@@ -337,24 +337,16 @@ fn overlapping_characters_separate_half_each() {
     let a = character(&mut w, 10, V(60.0, FOOT + OFFSET, 0.0));
     let b = character(&mut w, 11, V(60.4, FOOT + OFFSET, 0.0));
     let mut out = Vec::new();
-    w.move_characters(
-        &[
-            CharacterMove {
-                body: b,
-                desired: V::ZERO,
-                exclude: None,
-                autostep: None,
-            },
-            CharacterMove {
-                body: a,
-                desired: V::ZERO,
-                exclude: None,
-                autostep: None,
-            },
-        ],
-        &mut out,
-    )
-    .unwrap();
+    let still = |body| CharacterMove {
+        body,
+        desired: V::ZERO,
+        exclude: None,
+        autostep: None,
+    };
+    // Two requests for the higher-key character: its half goes to its first request.
+    w.move_characters(&[still(b), still(a), still(b)], &mut out)
+        .unwrap();
+    assert_eq!(out[2].depenetration, V::ZERO);
     let (pa, pb) = (position(&w, a), position(&w, b));
     assert!(
         (pb.0 - pa.0 - (2.0 * RADIUS + OFFSET)).abs() < 1e-4,

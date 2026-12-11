@@ -114,6 +114,10 @@ fn prepared_admission_validates_and_rolls_back_like_the_descriptions() {
         w.add_prepared_triangle_mesh(&mesh, V::ZERO, material, Some(7))
             .is_err()
     );
+    assert_eq!(
+        w.add_prepared_convex_hull(&hull, V::X, material, Some(7)),
+        Err(physics_engine::approximate::Error::DuplicateKey(7))
+    );
     assert_eq!(w.body_count(), 1);
     // The handle stays usable after the rejected admission.
     w.add_prepared_triangle_mesh(&mesh, V::ZERO, material, Some(8))

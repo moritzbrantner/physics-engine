@@ -248,3 +248,41 @@ fn reporting_does_not_change_the_simulation() {
     assert!(recorded > 0);
     assert_eq!(none, 0);
 }
+
+#[test]
+fn simultaneous_ccd_impacts_report_separate_points_and_momentum_changes() {
+    let mut w = World::new(Config {
+        gravity: V::ZERO,
+        substeps: 1,
+        report_contact_impulses: true,
+        ..Config::default()
+    })
+    .unwrap();
+    let wall = w
+        .add_body(Body::keyed(0, Shape::Box(V(0.05, 2.0, 1.0)), V::X, 0.0))
+        .unwrap();
+    let mut balls = Vec::new();
+    for (key, y) in [(2, 1.0), (1, -1.0)] {
+        let mut b = Body::keyed(key, Shape::Sphere(0.1), V::Y * y, 2.0);
+        b.velocity = V::X * 120.0;
+        b.ccd = true;
+        balls.push(w.add_body(b).unwrap());
+    }
+    let report = w.step(DT).unwrap();
+    assert_eq!(report.swept_contacts, 2);
+    assert_eq!(report.contact_impulses.len(), 2);
+    for (hit, ball) in report.contact_impulses.iter().zip(balls.into_iter().rev()) {
+        let b = w.body(ball).unwrap();
+        assert_eq!((hit.a, hit.b), (wall, ball));
+        assert!(hit.normal.dot(-V::X) > 0.999);
+        assert!(close(
+            hit.normal_impulse,
+            b.mass * (120.0 - b.velocity.0),
+            1e-4
+        ));
+        assert!(
+            (hit.point - V(0.95, b.position.1, 0.0)).length() < 0.01,
+            "{hit:?}"
+        );
+    }
+}

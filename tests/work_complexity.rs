@@ -7,7 +7,6 @@
 //! declared bounds itself.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use physics_engine::{
     BodyId, CollisionLayers3d,
@@ -27,22 +26,25 @@ mod dense_fixture;
 
 // ---- counting allocator (this test binary only) ----
 struct Counting;
-static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-std::thread_local! { static COUNTING: Cell<bool> = const { Cell::new(false) }; }
+std::thread_local! { static ALLOCATIONS: Cell<Option<u64>> = const { Cell::new(None) }; }
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.with(Cell::get) {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
+        ALLOCATIONS.with(|a| {
+            if let Some(n) = a.get() {
+                a.set(Some(n + 1));
+            }
+        });
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if COUNTING.with(Cell::get) {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
+        ALLOCATIONS.with(|a| {
+            if let Some(n) = a.get() {
+                a.set(Some(n + 1));
+            }
+        });
         unsafe { System.realloc(ptr, layout, size) }
     }
 }
@@ -51,11 +53,9 @@ static ALLOCATOR: Counting = Counting;
 
 /// Heap allocations (alloc + realloc) made by `f` on this thread.
 fn allocations(f: impl FnOnce()) -> u64 {
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    COUNTING.with(|c| c.set(true));
+    ALLOCATIONS.with(|a| a.set(Some(0)));
     f();
-    COUNTING.with(|c| c.set(false));
-    ALLOCATIONS.load(Ordering::Relaxed)
+    ALLOCATIONS.with(Cell::take).unwrap()
 }
 
 // ---- evidence ----
@@ -98,7 +98,6 @@ fn write(operation: &str, samples: &[Sample]) {
 fn judge(operation: &str, samples: &[Sample], bounds: &[(&str, &str, &str)]) {
     if std::env::var_os("WORK_PRINT").is_some() {
         eprintln!("{operation}: {samples:?}");
-        return;
     }
     if evidence_dir().is_some() {
         write(operation, samples);
@@ -1414,6 +1413,43 @@ fn terrain(cells: usize) -> World {
 }
 
 #[test]
+fn terrain_support_checks_stay_within_the_probe_footprint() {
+    let mut samples = Vec::new();
+    for side in [32, 64, 128, 256] {
+        let w = terrain(side);
+        let cast = ShapeCast::new(
+            QueryPose::new(Shape::capsule(0.3, 0.2), V(2.5, 1.0, 2.5)),
+            -V::Y,
+        );
+        let mut hits = Vec::new();
+        w.cast_shape(cast, QueryFilter::default(), &mut hits)
+            .unwrap();
+        let hit = hits.first().unwrap();
+        let max_slope = w.character_settings().max_slope;
+        work::reset();
+        assert!(w.walkable_support(hit, max_slope));
+        assert_eq!(
+            w.support_of(hit, cast, max_slope).unwrap().feature,
+            hit.feature
+        );
+        // The gentle slope exceeds a zero slope limit. Look for an alternative within reach.
+        assert!(!w.walkable_support(hit, 0.0));
+        assert!(w.support_of(hit, cast, 0.0).is_none());
+        let triangles = work::get(Counter::TerrainTriangles);
+        assert!(triangles > 0);
+        samples.push((
+            vec![("terrainCells", (side * side) as u64)],
+            vec![("triangle-tests", triangles)],
+        ));
+    }
+    judge(
+        "terrain-support",
+        &samples,
+        &[("triangle-tests", "terrainCells", "constant")],
+    );
+}
+
+#[test]
 fn terrain_queries_follow_cells_crossed_not_terrain_size() {
     let mut ray = Vec::new();
     let mut sweep = Vec::new();
@@ -2340,6 +2376,43 @@ fn boulder_world(cells: usize, rocks: u64) -> (World, BodyId) {
 }
 
 #[test]
+fn swept_sphere_hits_the_first_hull_at_every_world_size() {
+    let mut samples = Vec::new();
+    for rocks in [16, 32, 64, 128, 256] {
+        let (mut w, rolling) = boulder_world(32, rocks);
+        w.remove_body(rolling).unwrap();
+        let mut ball = Body::new(Shape::Sphere(0.2), V(6.0, 1.1, 10.0), 1.0);
+        ball.velocity = V(600.0, 0.0, 0.0);
+        ball.ccd = true;
+        let id = w.add_body(ball).unwrap();
+        work::reset();
+        let report = w.step(1.0 / 60.0).unwrap();
+        let p = w.body(id).unwrap().position;
+        assert!(
+            report.geometry.sweep_queries > 0 && p.0 < 10.0,
+            "projectile at {p:?}"
+        );
+        let planes = work::get(Counter::HullPlanes);
+        assert!(planes > 0);
+        samples.push((
+            vec![("rocks", rocks)],
+            vec![
+                ("hull-planes", planes),
+                ("sweep-queries", report.geometry.sweep_queries),
+            ],
+        ));
+    }
+    judge(
+        "sphere-hull-ccd",
+        &samples,
+        &[
+            ("hull-planes", "rocks", "constant"),
+            ("sweep-queries", "rocks", "constant"),
+        ],
+    );
+}
+
+#[test]
 fn sphere_static_contacts_visit_only_the_nearby_terrain_and_hull() {
     let mut samples = Vec::new();
     for (cells, rocks) in [(32usize, 16u64), (64, 16), (128, 16), (256, 16)]
@@ -2741,6 +2814,385 @@ fn compound_children_follow_the_compounds() {
             ("compound-children", "plain", "constant"),
             ("compound-children", "compounds", "linear"),
             ("compound-children", "parts", "linear"),
+        ],
+    );
+}
+
+#[test]
+fn live_and_stale_handles_use_a_slot_lookup() {
+    let mut handles = Vec::new();
+    for storage in [BodyStorage::Ordered, BodyStorage::Indexed] {
+        for log2 in [6, 8, 10, 12] {
+            let mut w = town_with(log2, storage, 1);
+            let stale = w.body_id(1).unwrap();
+            w.remove_body(stale).unwrap();
+            let live = w
+                .add_body(Body::new(Shape::Sphere(0.5), V::Y * 3.0, 1.0))
+                .unwrap();
+            assert_eq!(live.slot(), stale.slot());
+            let free = w.body_id(2).unwrap();
+            w.remove_body(free).unwrap();
+            work::reset();
+            let found = w.body(live).unwrap().id;
+            for missing in [stale, free, BodyId::from_bits(u32::MAX as u64)] {
+                assert!(w.body(missing).is_none());
+            }
+            let probes = work::get(Counter::BodyLookupProbes);
+            assert_eq!(found, live);
+            assert_eq!(probes, 1);
+            let dims = vec![
+                ("bodies", 1 << log2),
+                ("storage", 1 + u64::from(storage == BodyStorage::Indexed)),
+            ];
+            handles.push((dims, vec![("record-probes", probes)]));
+        }
+    }
+    judge(
+        "body-handle-lookup",
+        &handles,
+        &[("record-probes", "bodies", "constant")],
+    );
+}
+#[test]
+fn removing_a_halfspace_skips_sleeper_discovery_in_an_awake_world() {
+    let mut planes = Vec::new();
+    for storage in [BodyStorage::Ordered, BodyStorage::Indexed] {
+        for log2 in [6, 8, 10, 12] {
+            let mut w = World::new(Config {
+                warm_start: false,
+                body_storage: storage,
+                ..Config::default()
+            })
+            .unwrap();
+            for k in 0..1 << log2 {
+                w.add_body(Body::new(Shape::Sphere(0.25), V(k as f32, 0.25, 0.0), 1.0))
+                    .unwrap();
+            }
+            let floor = w
+                .add_body(Body::new(Shape::HalfSpace, V::ZERO, 0.0))
+                .unwrap();
+            work::reset();
+            assert_eq!(w.remove_body(floor).unwrap().shape, Shape::HalfSpace);
+            planes.push((
+                vec![
+                    ("bodies", 1 << log2),
+                    ("storage", 1 + u64::from(storage == BodyStorage::Indexed)),
+                ],
+                vec![("sleeper-candidates", work::get(Counter::SleeperCandidates))],
+            ));
+            assert!(w.body(floor).is_none());
+        }
+    }
+    judge(
+        "awake-halfspace-removal",
+        &planes,
+        &[("sleeper-candidates", "", "zero")],
+    );
+}
+
+#[test]
+fn finding_one_overlapping_partner_in_a_character_batch() {
+    let mut samples = Vec::new();
+    for count in [8, 16, 32, 64, 128, 256] {
+        let mut w = World::new(Config::default()).unwrap();
+        let settings = physics_engine::approximate::CharacterSettings {
+            plane: Some(0.0),
+            ..w.character_settings()
+        };
+        let mut moves = Vec::new();
+        for k in 0..count {
+            let x = if k == count - 1 {
+                (k - 1) as f32 * 2.0 + 0.25
+            } else {
+                k as f32 * 2.0
+            };
+            let mut b = Body::keyed(k, Shape::capsule(0.3, 0.25), V::X * x, 1.0);
+            b.external = true;
+            let body = w.add_body(b).unwrap();
+            w.add_character(body, settings).unwrap();
+            moves.push(CharacterMove {
+                body,
+                desired: V::ZERO,
+                exclude: None,
+                autostep: None,
+            });
+        }
+        moves.reverse();
+        let mut out = Vec::new();
+        work::reset();
+        w.move_characters(&moves, &mut out).unwrap();
+        let probes = work::get(Counter::BatchSearchProbes);
+        assert!((1..=u64::from(count.ilog2()) + 1).contains(&probes));
+        let half = (0.25 + settings.offset) * 0.5;
+        assert!((out[0].depenetration.0 - half).abs() < 1e-4);
+        assert!((out[1].depenetration.0 + half).abs() < 1e-4);
+        assert!(out[2..].iter().all(|r| r.depenetration == V::ZERO));
+        samples.push((vec![("characters", count)], vec![("batch-probes", probes)]));
+    }
+    judge("overlap-batch-partner", &samples, &[]);
+}
+
+#[test]
+fn fixed_position_passes_check_only_overlapping_geometry_exactly() {
+    use physics_engine::approximate::TriangleMeshDesc;
+    let mut samples = Vec::new();
+    for (fixed, movers) in [
+        (16, 4),
+        (32, 4),
+        (64, 4),
+        (128, 4),
+        (32, 2),
+        (32, 8),
+        (32, 16),
+    ] {
+        let mut w = World::new(Config {
+            gravity: V::ZERO,
+            substeps: 1,
+            fixed_position_iterations: 1,
+            ..Config::default()
+        })
+        .unwrap();
+        let floor = TriangleMeshDesc {
+            position: V::ZERO,
+            vertices: vec![
+                V(-1.0, 0.0, -2.0),
+                V(-1.0, 0.0, 2.0),
+                V(33.0, 0.0, 2.0),
+                V(33.0, 0.0, -2.0),
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            material: Default::default(),
+        };
+        w.add_triangle_mesh(floor, None).unwrap();
+        for k in 1..fixed {
+            w.add_body(Body::new(
+                Shape::Box(V(0.5, 0.5, 0.5)),
+                V(k as f32 * 2.0, -20.0, 0.0),
+                0.0,
+            ))
+            .unwrap();
+        }
+        let mut ids = Vec::new();
+        for k in 0..movers {
+            let shape = if k % 2 == 0 {
+                Shape::Sphere(0.25)
+            } else {
+                Shape::Box(V(0.25, 0.25, 0.25))
+            };
+            let mut b = Body::new(shape, V(k as f32 * 2.0, 0.15, 0.0), 1.0);
+            b.rotation_locked = true;
+            ids.push(w.add_body(b).unwrap());
+        }
+        let r = w.step(1.0 / 60.0).unwrap().position;
+        assert_eq!(r.corrections, movers);
+        for id in ids {
+            let bottom = w.body(id).unwrap().position.1 - 0.25;
+            assert!((bottom + w.config().contact_slop).abs() < 1e-4, "{bottom}");
+        }
+        samples.push((
+            vec![("fixed", fixed), ("movers", movers)],
+            vec![
+                ("bounds-tests", r.bounds_tests),
+                ("contact-tests", r.contact_tests),
+            ],
+        ));
+    }
+    judge(
+        "fixed-position-pass",
+        &samples,
+        &[
+            ("bounds-tests", "fixed", "linear"),
+            ("bounds-tests", "movers", "linear"),
+            ("contact-tests", "fixed", "constant"),
+            ("contact-tests", "movers", "linear"),
+        ],
+    );
+}
+
+#[test]
+fn awake_body_inputs_use_the_existing_slot_after_out_of_order_inserts() {
+    let mut samples = Vec::new();
+    for storage in [BodyStorage::Ordered, BodyStorage::Indexed] {
+        for log2 in [6, 8, 10, 12] {
+            let mut w = town_with(log2, storage, 2);
+            let p = V(0.0, 10.0, 0.0);
+            let id = w
+                .add_body(Body::keyed(1, Shape::Sphere(0.5), p, 2.0))
+                .unwrap();
+            work::reset();
+            w.set_velocity(id, V::X).unwrap();
+            w.apply_impulse(id, V::X * 2.0, p).unwrap();
+            w.add_force(id, V::X * 4.0).unwrap();
+            w.set_medium(
+                id,
+                Some(Medium {
+                    surface_point: V::ZERO,
+                    surface_normal: V::Y,
+                    density: 1.0,
+                    flow: V::ZERO,
+                    linear_drag: 1.0,
+                    angular_drag: 1.0,
+                }),
+            )
+            .unwrap();
+            samples.push((
+                vec![
+                    ("bodies", 1 << log2),
+                    ("storage", 1 + u64::from(storage == BodyStorage::Indexed)),
+                ],
+                vec![
+                    ("order-comparisons", work::get(Counter::OrderComparisons)),
+                    ("storage-shifts", work::get(Counter::StorageShifts)),
+                ],
+            ));
+            w.step(0.1).unwrap();
+            assert!((w.body(id).unwrap().velocity.0 - 2.2).abs() < 1e-5);
+        }
+    }
+    judge(
+        "awake-body-inputs",
+        &samples,
+        &[
+            ("order-comparisons", "", "zero"),
+            ("storage-shifts", "", "zero"),
+        ],
+    );
+}
+
+#[test]
+fn joint_commands_and_state_queries_by_id() {
+    let mut samples = Vec::new();
+    for count in [8, 16, 32, 64, 128, 256] {
+        let mut w = rotor_town(64, count);
+        let hinge = w.revolute_joints().last().unwrap().0;
+        let mut rope = None;
+        for k in (0..count).rev() {
+            let a = w.body_id(3_000_000 + k).unwrap();
+            let b = w.body_id(4_000_000 + k).unwrap();
+            let id = w.add_joint(DistanceJoint::rope(a, b, 2.0)).unwrap();
+            if rope.is_none() {
+                rope = Some(id);
+            }
+        }
+        let rope = rope.unwrap();
+        work::reset();
+        w.set_revolute_motor(hinge, Motor::Off).unwrap();
+        w.set_revolute_limits(hinge, Some([-0.5, 0.5])).unwrap();
+        assert_eq!(w.revolute_joint(hinge).unwrap().motor, Motor::Off);
+        assert_eq!(w.revolute_state(hinge).unwrap().rate, 0.0);
+        assert_eq!(w.joint(rope).unwrap().max_length, 2.0);
+        assert_eq!(w.joint_impulse(rope), Some(0.0));
+        let probes = work::get(Counter::JointLookupProbes);
+        assert!((1..=6 * u64::from(count.ilog2() + 1)).contains(&probes));
+        samples.push((vec![("joints", count)], vec![("record-probes", probes)]));
+        // Removing the two endpoints discards both kinds for this pair only.
+        w.remove_bodies(&[
+            w.body_id(3_000_000 + count - 1).unwrap(),
+            w.body_id(4_000_000 + count - 1).unwrap(),
+        ])
+        .unwrap();
+        assert!(w.revolute_state(hinge).is_none());
+        assert!(w.joint(rope).is_none());
+        assert_eq!(w.revolute_joints().count() as u64, count - 1);
+    }
+    judge("joint-id-lookup", &samples, &[]);
+}
+
+#[test]
+fn support_lookups_among_parked_contacts() {
+    let mut samples = Vec::new();
+    for pairs in [8, 16, 32, 64, 128, 256] {
+        let (mut w, unsupported, _, _) = contact_cache_world(pairs, 0, BodyStorage::Ordered);
+        for k in 0..pairs {
+            w.set_sleeping(w.body_id(2 * k + 1).unwrap(), true).unwrap();
+        }
+        w.step(1.0 / 60.0).unwrap();
+        let top = w.body_id(2 * pairs - 1).unwrap();
+        let base = w.body_id(2 * pairs - 2).unwrap();
+        work::reset();
+        assert!(!w.has_support(unsupported));
+        assert!(w.has_support(top));
+        assert!(!w.has_support(base));
+        let visits = work::get(Counter::CachedPairVisits);
+        assert_eq!(visits, 2);
+        samples.push((vec![("parked", pairs)], vec![("pair-visits", visits)]));
+    }
+    judge(
+        "parked-support",
+        &samples,
+        &[("pair-visits", "parked", "constant")],
+    );
+}
+
+#[test]
+fn checkpoint_geometry_bodies_follow_the_saved_surfaces() {
+    use physics_engine::approximate::{Checkpoint, CheckpointLimits, ConvexHullDesc};
+    let mut samples = Vec::new();
+    for (plain, surfaces) in [
+        (16, 4),
+        (32, 4),
+        (64, 4),
+        (128, 4),
+        (32, 2),
+        (32, 8),
+        (32, 16),
+    ] {
+        let mut w = World::new(Config::default()).unwrap();
+        for k in 0..plain {
+            w.add_body(Body::keyed(k, Shape::Sphere(0.25), V::X * k as f32, 0.0))
+                .unwrap();
+        }
+        let mut fields = Vec::new();
+        let mut ids = Vec::new();
+        for k in (0..surfaces).rev() {
+            let origin = V(k as f32 * 4.0, 0.0, 10.0);
+            let field = HeightfieldDesc {
+                origin,
+                columns: 2,
+                rows: 2,
+                cell_size: (1.0, 1.0),
+                heights: vec![0.0; 4],
+                removed_cells: None,
+                material: Default::default(),
+            };
+            ids.push(
+                w.add_heightfield(field.clone(), Some(plain + 2 * k))
+                    .unwrap(),
+            );
+            fields.push(field);
+            w.add_convex_hull(
+                ConvexHullDesc {
+                    position: origin + V::Y * 4.0,
+                    vertices: vec![V::ZERO, V::X, V::Y, V::Z],
+                    material: Default::default(),
+                },
+                Some(plain + 2 * k + 1),
+            )
+            .unwrap();
+        }
+        let context = CheckpointContext {
+            build: [1; 32],
+            content: [2; 32],
+        };
+        let bytes = w.checkpoint(context).unwrap().to_bytes();
+        let saved = Checkpoint::from_bytes(&bytes, context, CheckpointLimits::default()).unwrap();
+        work::reset();
+        assert_eq!(saved.heightfield_bodies().collect::<Vec<_>>(), ids);
+        let rebuilt = saved.restore(&fields).unwrap();
+        let probes = work::get(Counter::CheckpointGeometryProbes);
+        assert_eq!(probes, 3 * surfaces);
+        assert_eq!(rebuilt.checkpoint(context).unwrap().to_bytes(), bytes);
+        samples.push((
+            vec![("plain", plain), ("surfaces", surfaces)],
+            vec![("body-probes", probes)],
+        ));
+    }
+    judge(
+        "checkpoint-geometry-lookup",
+        &samples,
+        &[
+            ("body-probes", "plain", "constant"),
+            ("body-probes", "surfaces", "linear"),
         ],
     );
 }

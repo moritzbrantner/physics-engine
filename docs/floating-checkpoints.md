@@ -212,6 +212,13 @@ The WASM acceptance is `examples/checkpoint_zone.rs`, the same zone and comparis
 
 ## Explicit product cost
 
+Capture and decode retain the body positions found while validating live terrain and hull slots.
+Terrain enumeration reads one body per live terrain in admission order. Restore reads one body
+per surface to check its prepared bounds. The `checkpoint-geometry-lookup` contract counts
+these reads separately from geometry preparation and rebuilding the world. The derived index
+occupies one slot and body position per live surface in checkpoint memory.
+
+
 The ignored matrix uses free, quiet and local worlds with 128/512/2048 dynamic bodies; supported cases include one fixed floor and four warm-start points per body. Three trials each perform 16 capture/encode/decode/restore boundaries and 16 completed ticks. Setup, commands, independent uninterrupted control, assertions and extra checkpoint exports for comparison are outside timers. Capture includes physical validation/copying, encoding includes hashing, decode includes checksum/validation/allocation, and restore includes bound/activity rebuilding. The following advisory medians are milliseconds per requested product boundary; bytes are gauges for one product.
 
 | Workload | Dynamic bodies | Capture ms | Encode ms | Decode ms | Restore ms | Encoded bytes | Physical vector bytes |

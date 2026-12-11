@@ -324,7 +324,7 @@ impl World {
         } else {
             (b.order, a.order)
         };
-        let id = self.joints.issue();
+        let id = self.joints.issue(key);
         let records = &mut self.joints.revolute;
         let at = records.partition_point(|r| r.key <= key);
         records.insert(
@@ -346,6 +346,7 @@ impl World {
     pub fn remove_revolute_joint(&mut self, id: JointId) -> Option<RevoluteJoint> {
         let at = self.joints.find_revolute(id)?;
         let record = self.joints.revolute.remove(at);
+        self.joints.forget(id);
         self.joints.joined_changed();
         self.bookkeeping.graph.dirty = true;
         self.wake_joined(record.key);
@@ -722,7 +723,7 @@ fn inverse3(c: [Vector; 3]) -> Option<[Vector; 3]> {
 
 impl super::joint::Joints {
     pub(super) fn find_revolute(&self, id: JointId) -> Option<usize> {
-        self.revolute.iter().position(|r| r.id == id)
+        self.record_index(id, &self.revolute, |r| (r.key, r.id))
     }
     /// Step start: the solver states a failed step restores; without warm starting across
     /// steps, the impulses start from zero. O(revolute joints).

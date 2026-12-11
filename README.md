@@ -26,6 +26,8 @@ tracked in its own repository rather than inferred from this policy.
   `.performance/size.json`, judged by `coding-tooling performance size`.
 - **Complexity contracts:** `.performance/contract.json` declares each public operation's
   Big-O class, measured with deterministic test-only work counters; CI fails on a violation.
+  The [physics verification map](docs/physics-verification.md) pairs each operation family
+  with its behavioral tests and benchmark workloads.
 - **Pages comparison lab:** [open the scenarios](https://moritzbrantner.github.io/physics-engine/)
   to select a consumer capability and replay its Rust-authored oracle observations side by side
   with Rapier, including invariant status and optional exploratory WASM timing. The separate
