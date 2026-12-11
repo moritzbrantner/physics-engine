@@ -3196,3 +3196,117 @@ fn checkpoint_geometry_bodies_follow_the_saved_surfaces() {
         ],
     );
 }
+
+#[test]
+fn failed_motion_restores_only_the_touched_bodies_before_retry() {
+    let mut samples = Vec::new();
+    for (log2, moving) in [5, 7, 9, 11]
+        .map(|s| (s, 8))
+        .into_iter()
+        .chain([2, 4, 16, 32].map(|n| (7, n)))
+    {
+        let mut world = town_with(log2, Config::default().body_storage, 1);
+        let mut ids = Vec::new();
+        for n in 0..moving {
+            let at = V(3.0 * n as f32, 20.0, 0.0);
+            let id = world
+                .add_body(Body::keyed(10_000 + n, Shape::Sphere(0.25), at, 1.0))
+                .unwrap();
+            world.apply_impulse(id, V::X, at).unwrap();
+            ids.push(id);
+        }
+        // At this magnitude the f32 spacing is 65,536. Cross the engine's position
+        // limit after the lower-key bodies have integrated their pending impulses.
+        const SCALE: f32 = 16_777_216.0;
+        let mut edge = Body::keyed(20_000, Shape::Sphere(0.1), V(1e12 - SCALE, 0.0, 0.0), 1.0);
+        edge.velocity = V::X * (20.0 * SCALE);
+        let edge = world.add_body(edge).unwrap();
+        let before: Vec<_> = world.bodies().cloned().collect();
+        work::reset();
+        assert!(matches!(world.step(0.1), Err(Error::NonFiniteState(id)) if id == edge));
+        let probes = work::get(Counter::BodyLookupProbes);
+        let failed = world.last_failed_step_work().unwrap();
+        let journaled = failed.transaction.journaled_bodies;
+        assert!(failed.transaction.rolled_back);
+        assert_eq!(journaled, moving + 1);
+        assert!(probes >= journaled);
+        assert_eq!(world.elapsed_seconds(), 0.0);
+        assert!(world.bodies().eq(&before));
+        world.set_velocity(edge, V::ZERO).unwrap();
+        world.step(0.1).unwrap();
+        assert!(world.last_failed_step_work().is_none());
+        for id in ids {
+            assert_eq!(world.body(id).unwrap().velocity, V::X);
+        }
+        samples.push((
+            vec![("statics", 1 << log2), ("moving", moving)],
+            vec![("journaled-bodies", journaled), ("body-probes", probes)],
+        ));
+    }
+    judge(
+        "failed-step-journal",
+        &samples,
+        &[
+            ("journaled-bodies", "statics", "constant"),
+            ("journaled-bodies", "moving", "linear"),
+            ("body-probes", "statics", "constant"),
+            ("body-probes", "moving", "linear"),
+        ],
+    );
+}
+
+#[test]
+fn an_impulse_reaches_jointed_and_touching_sleepers_without_contact_history() {
+    let mut samples = Vec::new();
+    for (distant, joined) in [16, 64, 256, 1024]
+        .map(|n| (n, 8))
+        .into_iter()
+        .chain([2, 4, 16, 32].map(|n| (64, n)))
+    {
+        let mut world = World::new(Config {
+            warm_start: false,
+            gravity: V::ZERO,
+            ..Config::default()
+        })
+        .unwrap();
+        let body = |position| Body::new(Shape::Sphere(0.25), position, 1.0);
+        let mut chain = Vec::new();
+        for n in 0..joined {
+            let id = world.add_body(body(V::X * (4 * n) as f32)).unwrap();
+            if let Some(&previous) = chain.last() {
+                world
+                    .add_joint(DistanceJoint::rope(previous, id, 5.0))
+                    .unwrap();
+            }
+            chain.push(id);
+        }
+        let end = V::X * ((4 * (joined - 1)) as f32 + 0.5);
+        let touching = world.add_body(body(end)).unwrap();
+        let mut unrelated = Vec::new();
+        for n in 0..distant {
+            unrelated.push(world.add_body(body(V((2 * n) as f32, 20.0, 0.0))).unwrap());
+        }
+        for &id in chain.iter().chain(&unrelated).chain([&touching]) {
+            world.set_sleeping(id, true).unwrap();
+        }
+        work::reset();
+        world.apply_impulse(chain[0], V::X, V::ZERO).unwrap();
+        let candidates = work::get(Counter::SleeperCandidates);
+        assert!(candidates > joined);
+        assert_eq!(work::get(Counter::WokenBodies), joined + 1);
+        assert!(chain.iter().all(|&id| !world.is_sleeping(id)) && !world.is_sleeping(touching));
+        assert!(unrelated.iter().all(|&id| world.is_sleeping(id)));
+        samples.push((
+            vec![("distant", distant), ("joined", joined)],
+            vec![("sleeper-candidates", candidates)],
+        ));
+    }
+    judge(
+        "cold-joint-wake",
+        &samples,
+        &[
+            ("sleeper-candidates", "distant", "constant"),
+            ("sleeper-candidates", "joined", "linear"),
+        ],
+    );
+}

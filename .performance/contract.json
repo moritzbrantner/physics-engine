@@ -4485,6 +4485,152 @@
           "notes": "The projectile encounters the same local geometry at every size."
         }
       ]
+    },
+    {
+      "id": "failed-step-journal",
+      "description": "Integrate separated bodies with queued impulses until a later body crosses the position limit. Verify exact rollback and retry after correcting its velocity.",
+      "publicContract": "physics_engine::approximate::World::step",
+      "dimensions": {
+        "statics": {
+          "description": "Unrelated fixed bodies."
+        },
+        "moving": {
+          "description": "Bodies with a pending impulse, in addition to the body at the position limit."
+        }
+      },
+      "scalePoints": [
+        {
+          "statics": 32,
+          "moving": 8
+        },
+        {
+          "statics": 128,
+          "moving": 8
+        },
+        {
+          "statics": 512,
+          "moving": 8
+        },
+        {
+          "statics": 2048,
+          "moving": 8
+        },
+        {
+          "statics": 128,
+          "moving": 2
+        },
+        {
+          "statics": 128,
+          "moving": 4
+        },
+        {
+          "statics": 128,
+          "moving": 16
+        },
+        {
+          "statics": 128,
+          "moving": 32
+        }
+      ],
+      "metrics": [
+        {
+          "name": "journaled-bodies",
+          "unit": "bodies",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "statics",
+              "bound": "constant"
+            },
+            {
+              "dimension": "moving",
+              "bound": "linear"
+            }
+          ],
+          "notes": "Motion before-images recorded in the failed attempt. Each touched body is captured once across substeps."
+        },
+        {
+          "name": "body-probes",
+          "unit": "bodies",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "statics",
+              "bound": "constant"
+            },
+            {
+              "dimension": "moving",
+              "bound": "linear"
+            }
+          ],
+          "notes": "Handle resolution during the failed step, including restoring each before-image by its stable id. This metric excludes invalidation and rebuilding after the failure."
+        }
+      ]
+    },
+    {
+      "id": "cold-joint-wake",
+      "description": "Wake a sleeping rope chain and an unjointed sphere touching its end, with warm starting off.",
+      "publicContract": "physics_engine::approximate::World::apply_impulse",
+      "dimensions": {
+        "distant": {
+          "description": "Unrelated sleepers outside the chain."
+        },
+        "joined": {
+          "description": "Sleeping spheres in the rope chain."
+        }
+      },
+      "scalePoints": [
+        {
+          "distant": 16,
+          "joined": 8
+        },
+        {
+          "distant": 64,
+          "joined": 8
+        },
+        {
+          "distant": 256,
+          "joined": 8
+        },
+        {
+          "distant": 1024,
+          "joined": 8
+        },
+        {
+          "distant": 64,
+          "joined": 2
+        },
+        {
+          "distant": 64,
+          "joined": 4
+        },
+        {
+          "distant": 64,
+          "joined": 16
+        },
+        {
+          "distant": 64,
+          "joined": 32
+        }
+      ],
+      "metrics": [
+        {
+          "name": "sleeper-candidates",
+          "unit": "bodies",
+          "signal": "operation-count",
+          "growth": [
+            {
+              "dimension": "distant",
+              "bound": "constant"
+            },
+            {
+              "dimension": "joined",
+              "bound": "linear"
+            }
+          ],
+          "notes": "Exact sleeper discovery follows the touched bounds in this sparse scene. Graph construction and traversal buffer allocation are outside this metric."
+        }
+      ]
     }
   ]
 }

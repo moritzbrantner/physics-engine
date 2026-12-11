@@ -22,16 +22,14 @@ Steady local steps among 128 or 512 sleeping bodies journal the same two bodies 
 
 ```sh
 cargo test --locked --test floating_step_atomicity
-cargo test --features exact-reference,experimental-soft-contact --locked --test floating_step_atomicity
-cargo test --features f32-physics --locked --test floating_step_atomicity
-cargo test --release --locked --lib approximate::transaction::tests::transaction_work_ratchet -- --ignored --nocapture
-cargo test --release --locked --test floating_transaction_benchmark -- --ignored --nocapture
-PHYSICS_TRANSACTION_TRACE_DIR=performance-evidence/floating-traces cargo test --release --locked --test floating_transaction_benchmark -- --ignored --nocapture
+cargo test --release --locked --features checkpoints,work-counters --test work_complexity failed_motion_restores_only_the_touched_bodies_before_retry
 ```
+
+The `failed-step-journal` work contract varies the number of unrelated fixed bodies and the number of bodies with pending impulses independently. It counts body records inspected during the failed step and motion before-images. It checks every restored body, the simulation clock and the velocities produced by retrying after correcting the failing body.
 
 The original one-body regression demonstrated a changed pose and consumed impulse after `NonFiniteState`. The repaired public-API regressions also cover repeated failures, earlier body changes, fixed-position correction, retirement before a later failing substep, waking with existing warm starts, sleep timers, changed timesteps, continuation after recovery, scratch release and optional experimental relaxation. A failed wake's discarded sweep/constraint work remains observable. Existing thin-wall CCD, impact retirement, energy/impulse and settling controls remain unchanged.
 
-The successful whole-call matrix runs eight scenarios in three trials, 120 completed ticks each, with setup/commands/export/trace validation outside timing. Every intermediate body's exact round-trip float representation, private physical fields, canonical order, elapsed time and semantic report values contribute to the trace. All 24 full binary traces match production baseline `0baf3411419fc250273caec24d64654cb30c28ec` byte for byte. Quiet/local controls are prepared separately from free motion, a 48-body dense stack and a retiring CCD projectile. The dense control is not relabeled a quality repair.
+The historical whole-call matrix ran eight scenarios in three trials, 120 completed ticks each, with setup/commands/export/trace validation outside timing. Every intermediate body's exact round-trip float representation, private physical fields, canonical order, elapsed time and semantic report values contribute to the trace. All 24 full binary traces match production baseline `0baf3411419fc250273caec24d64654cb30c28ec` byte for byte. Quiet/local controls are prepared separately from free motion, a 48-body dense stack and a retiring CCD projectile. The dense control is not relabeled a quality repair.
 
 Advisory median whole-step totals for 120 ticks:
 

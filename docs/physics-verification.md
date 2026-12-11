@@ -7,10 +7,10 @@ and sweeps distinguishes those costs when the world grows.
 
 | Physics operation | Behavioral checks | Work or timing workloads |
 | --- | --- | --- |
-| Body handles, storage and lifecycle | `body_ids`, `body_storage`, `remove_bodies`, retirement and rollback in `floating_step_atomicity` | `body-handle-lookup`, body churn, middle insert, world setup and transient debris lanes |
+| Body handles, storage and lifecycle | `body_ids`, `body_storage`, `remove_bodies`, retirement and rollback in `floating_step_atomicity` | `body-handle-lookup`, `failed-step-journal`, body churn, middle insert, world setup and transient debris lanes |
 | Velocity, force, impulse, damping, mass and inertia | `mass_properties`, `halfspace`, `fixed_step_approximation`, `sleeping_debris` and the response module tests | `awake-body-inputs`, `step`, the debris and props Rapier scenarios |
 | Contact generation, materials, impulses and events | Primitive dispatch and bounds tests, `primitive_capabilities`, `contact_materials`, `restitution`, `contact_events`, `contact_impulses` | Dense step, capsule row work, Rapier materials, bounce and collision damage |
-| Islands, support, wake and sleep | Bookkeeping and island reference tests, `joints`, `sleeping_debris`, support removal and layer changes | `parked-support`, `awake-halfspace-removal`, `contact-cache-traversal`, awake and sleeping variants of `step` |
+| Islands, support, wake and sleep | Bookkeeping and island reference tests, `joints`, `sleeping_debris`, support removal and layer changes | `parked-support`, `cold-joint-wake`, `awake-halfspace-removal`, `contact-cache-traversal`, awake and sleeping variants of `step` |
 | Velocity solve, convergence and position correction | Convergence reference rows, position scan parity, `additional_solver_iterations`, residual penetration against authored geometry | `step-additional-iterations`, `fixed-position-pass`, the position preparation timing test |
 | CCD scheduling and retirement | `floating_ccd_remaining_time`, `ccd_margin_start`, `ccd_relative_gap`, dense and simultaneous impact suites, failure atomicity | `ccd-scheduled-step`, `ccd-dense-step`, Rapier projectile and synchronized impact scenarios |
 | Rays, shape casts, overlaps and query-tree maintenance | Exhaustive query and ray references, `floating_shape_queries`, tie and filter tests, conservative bounds | First/all rays, overlap, cast, post-relayout query and warm allocation contracts |
