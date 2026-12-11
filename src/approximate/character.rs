@@ -201,9 +201,16 @@ pub(super) struct Characters {
     /// The latest zero-motion move's support outcome, reused by the next zero-motion move from
     /// the same verified pose while nothing it depends on changed (#526).
     still: Vec<Option<StillMove>>,
+    /// What a kept blocked move's outcome holds beyond `still` ([`StillMove::blocked`], #635).
+    blocked: Vec<BlockedMove>,
+    /// Incremented when a character is added, removed or given other settings, and when any
+    /// body changes layers: a slide treats the characters it meets apart from other bodies and
+    /// meets only the layers it collides with, so a kept blocked move depends on both.
+    roster: u64,
     /// The farthest beyond a character's bounds that the tests behind any kept outcome reached
-    /// (#633): its support cast below it and its inflated ground-contact probe all round. It
-    /// only grows, so it bounds every outcome in `still`.
+    /// (#633): its support cast below it and its inflated ground-contact probe all round, and
+    /// for a blocked move every cast of its slide (#635). It only grows, so it bounds every
+    /// outcome in `still`.
     still_reach: Real,
     /// The character's rope ([`World::tether_character`]).
     tether: Vec<Option<Tether>>,
@@ -215,8 +222,101 @@ pub(super) struct Characters {
     /// Batch scratch kept between calls so a warm batch allocates nothing.
     batch: Vec<(super::Order, usize, CharacterState)>,
     separation: Vec<V>,
-    hits: Vec<QueryHit>,
+    hits: Hits,
     nearby: Vec<BodyId>,
+    /// The bodies near a blocked move, gathered to compare with the ones it was kept beside.
+    beside: Vec<Near>,
+}
+
+/// A move's reusable hit buffer, with the bounds of every query made into it since
+/// [`Hits::watch`]: what a kept blocked move depends on (#635).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Hits {
+    list: Vec<QueryHit>,
+    /// The union of the queries' swept bounds, or `None` when one could not be bounded.
+    seen: Option<(V, V)>,
+    /// Whether any query was made since the last [`Hits::watch`].
+    any: bool,
+}
+
+impl core::ops::Deref for Hits {
+    type Target = Vec<QueryHit>;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl core::ops::DerefMut for Hits {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
+}
+
+impl Hits {
+    /// Starts recording the bounds of the queries that follow.
+    fn watch(&mut self) {
+        self.seen = None;
+        self.any = false;
+    }
+
+    /// A query of `pose` swept by `displacement` follows: its candidates are the bodies whose
+    /// bounds meet these swept bounds (`World::shape_query`).
+    fn see(&mut self, pose: QueryPose, displacement: V) {
+        let bounds = pose.body().map(|body| {
+            let (lo, hi) = super::contact::bounds(&body);
+            (lo.min(lo + displacement), hi.max(hi + displacement))
+        });
+        self.seen = match (self.any, self.seen, bounds) {
+            (false, _, bounds) => bounds,
+            (true, Some((lo, hi)), Some((min, max))) => Some((lo.min(min), hi.max(max))),
+            _ => None,
+        };
+        self.any = true;
+    }
+}
+
+/// A non-static body near a blocked move: its slot and its pose bitwise (position, then
+/// orientation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Near {
+    slot: u32,
+    pose: [u32; 7],
+}
+
+/// The most bodies a kept blocked move may have near it; a move in a denser crowd is not kept.
+const MAX_NEAR: usize = 16;
+
+/// What a move with motion that left the character exactly where it stood keeps beside its
+/// [`StillMove`] (#635): a walker pressed against a wall, a ledge it cannot step or a crowd.
+/// Unlike a zero-motion move it slides, so its outcome also depends on the request and on every
+/// body its casts could meet. `seen` bounds those casts; the static bodies in it are covered as
+/// for a zero-motion outcome (the world's still revision, and `World::still_changed_within`
+/// through `Characters::still_reach`), the others by `near`, compared pose by pose before the
+/// outcome is reused. Which of them are characters, and their layers, are covered by `roster`.
+/// A move that tried to push another character is never kept: how far that one can move depends
+/// on its own surroundings.
+#[derive(Clone, Debug, Default)]
+struct BlockedMove {
+    /// The requested displacement (after any tether) bitwise.
+    desired: [u32; 3],
+    /// The step-up's height and width bitwise.
+    autostep: Option<[u32; 2]>,
+    roster: u64,
+    translation: V,
+    contacts: u8,
+    /// The bounds of the move's queries, padded by the queries' own rounding allowance.
+    seen: (V, V),
+    /// Every non-static body whose bounds meet `seen`, in slot order.
+    near: Vec<Near>,
+}
+
+impl BlockedMove {
+    fn request(desired: V, autostep: Option<Autostep>) -> ([u32; 3], Option<[u32; 2]>) {
+        (
+            [desired.0, desired.1, desired.2].map(Real::to_bits),
+            autostep.map(|step| [step.max_height, step.min_width].map(Real::to_bits)),
+        )
+    }
 }
 
 const DIRTY: (u64, u64) = (u64::MAX, u64::MAX);
@@ -240,6 +340,9 @@ struct StillMove {
     revision: u64,
     support: Option<BodyId>,
     ground_contact: bool,
+    /// Whether the move had motion and was blocked where it stood (#635): the slot's
+    /// [`BlockedMove`] holds the rest of its key and outcome.
+    blocked: bool,
 }
 
 impl StillMove {
@@ -279,6 +382,7 @@ impl Characters {
             self.verified_clear.resize(slot + 1, None);
             self.exclude.resize(slot + 1, None);
             self.still.resize(slot + 1, None);
+            self.blocked.resize(slot + 1, BlockedMove::default());
             self.tether.resize(slot + 1, None);
         }
         self.release(slot);
@@ -288,6 +392,7 @@ impl Characters {
         self.verified_clear[slot] = None;
         self.exclude[slot] = None;
         self.still[slot] = None;
+        self.roster += 1;
     }
     /// Whether the character is known free of overlap at layout `generation`.
     fn is_clear(&self, id: BodyId, generation: u64) -> bool {
@@ -302,6 +407,11 @@ impl Characters {
                 self.verified_clear[slot] = None;
             }
         }
+    }
+    /// A body changed what a slide makes of it without moving: its layers. Every kept blocked
+    /// move is void (#635).
+    pub(super) fn surroundings_changed(&mut self) {
+        self.roster += 1;
     }
     /// Overlap is unknown again for every character.
     fn placed_all(&mut self) {
@@ -345,6 +455,7 @@ impl Characters {
         if let Some(slot) = self.slot(id) {
             self.ids[slot] = BodyId::NONE;
             self.still[slot] = None;
+            self.roster += 1;
             self.release(slot);
         }
     }
@@ -431,7 +542,11 @@ impl World {
     pub fn character_scratch_bytes(&self) -> usize {
         use super::bookkeeping::bytes;
         let c = &self.characters;
-        bytes(&c.batch) + bytes(&c.separation) + bytes(&c.hits) + bytes(&c.nearby)
+        bytes(&c.batch)
+            + bytes(&c.separation)
+            + bytes(&c.hits.list)
+            + bytes(&c.nearby)
+            + bytes(&c.beside)
     }
 
     /// Default character settings in this world's length unit.
@@ -605,7 +720,7 @@ impl World {
         moves: &[CharacterMove],
         batch: &[(super::Order, usize, CharacterState)],
         separation: &mut [V],
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
     ) -> Result<(), Error> {
         let generation = self.bookkeeping.generation;
         for &(_, n, state) in batch {
@@ -657,7 +772,7 @@ impl World {
         pusher: BodyId,
         by: V,
         settings: CharacterSettings,
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
     ) -> Result<Real, Error> {
         let length = by.length();
         let direction = by * (1.0 / length);
@@ -774,6 +889,111 @@ impl World {
         self.characters.nearby = nearby;
     }
 
+    /// Every non-static body whose bounds meet `(lo, hi)`, character `id` aside, in slot order
+    /// with its pose, into `beside`. `false` when they cannot be told (a stale query tree) or
+    /// are more than [`MAX_NEAR`]. One descent of the moving-body tree.
+    fn bodies_beside(&self, id: BodyId, (lo, hi): (V, V), beside: &mut Vec<Near>) -> bool {
+        beside.clear();
+        if !self.query_tree.current(self.bookkeeping.generation) {
+            return false;
+        }
+        let own = id.slot();
+        let nodes = self.query_tree.visit_moving_aabb(
+            spatial_kernels::Aabb {
+                min: [lo.0, lo.1, lo.2],
+                max: [hi.0, hi.1, hi.2],
+            },
+            |leaf| {
+                if leaf.id != own && beside.len() <= MAX_NEAR {
+                    let body = &self.bodies[self.slot_index(leaf.id)];
+                    let (p, q) = (body.position, body.orientation);
+                    beside.push(Near {
+                        slot: leaf.id,
+                        pose: [p.0, p.1, p.2, q.0, q.1, q.2, q.3].map(Real::to_bits),
+                    });
+                }
+            },
+        );
+        crate::work::add(crate::work::Counter::TreeNodes, nodes as u64);
+        beside.sort_unstable_by_key(|near| near.slot);
+        beside.len() <= MAX_NEAR
+    }
+
+    /// Whether the blocked move kept for character `id` answers this request: the same
+    /// displacement and step-up, the same characters in the world and the same bodies beside
+    /// it, each where it was (#635). The pose, exclusion, layout and static geometry are the
+    /// caller's to compare, as for a zero-motion outcome.
+    fn blocked_stands(
+        &mut self,
+        id: BodyId,
+        slot: usize,
+        desired: V,
+        autostep: Option<Autostep>,
+    ) -> bool {
+        let kept = &self.characters.blocked[slot];
+        if (kept.desired, kept.autostep) != BlockedMove::request(desired, autostep)
+            || kept.roster != self.characters.roster
+        {
+            return false;
+        }
+        let seen = kept.seen;
+        let mut beside = std::mem::take(&mut self.characters.beside);
+        let stands = self.bodies_beside(id, seen, &mut beside)
+            && beside == self.characters.blocked[slot].near;
+        self.characters.beside = beside;
+        stands
+    }
+
+    /// Keeps the outcome `result` of a move with motion that left character `id` where it
+    /// stood, for the next same request (#635). `seen` bounds the move's queries. Returns how
+    /// far beyond the character's bounds they reached, or `None` when the move is not kept: its
+    /// queries are unbounded or reach farther than the character is tall (a fast fall stopped
+    /// where it stands; `Characters::still_reach` must stay small, since a static body moved in
+    /// place drops every outcome within twice that), or the bodies beside it cannot be told.
+    fn keep_blocked(
+        &mut self,
+        id: BodyId,
+        slot: usize,
+        (desired, autostep): (V, Option<Autostep>),
+        result: &CharacterMoveResult,
+        seen: Option<(V, V)>,
+    ) -> Option<Real> {
+        let (lo, hi) = seen?;
+        // A query takes the bodies whose bounds meet its own within a rounding allowance of 8
+        // ulps of the coordinates and radii involved (`World::shape_query`).
+        let magnitude = lo.abs().max_component().max(hi.abs().max_component());
+        let pad = 32.0 * Real::EPSILON * (1.0 + 3.0 * (self.query_tree.magnitude + magnitude));
+        let seen = (lo - V(pad, pad, pad), hi + V(pad, pad, pad));
+        let body = &self.bodies[self.index(id).ok()?];
+        let Shape::Capsule {
+            half_segment,
+            radius,
+        } = body.shape
+        else {
+            return None;
+        };
+        let (min, max) = body.cached_bounds;
+        let beyond = (0..3)
+            .map(|axis| (min.at(axis) - seen.0.at(axis)).max(seen.1.at(axis) - max.at(axis)))
+            .fold(0.0, Real::max);
+        if beyond.is_nan() || beyond > 2.0 * (half_segment + radius) {
+            return None;
+        }
+        let mut near = std::mem::take(&mut self.characters.blocked[slot].near);
+        let told = self.bodies_beside(id, seen, &mut near);
+        let (desired, autostep) = BlockedMove::request(desired, autostep);
+        self.characters.blocked[slot] = BlockedMove {
+            desired,
+            autostep,
+            roster: self.characters.roster,
+            translation: result.translation,
+            contacts: result.contacts,
+            seen,
+            near,
+        };
+        told.then_some(beyond)
+    }
+
     fn character_pose(&self, id: BodyId) -> Result<QueryPose, Error> {
         let b = &self.bodies[self.index(id)?];
         Ok(QueryPose {
@@ -790,7 +1010,7 @@ impl World {
         id: BodyId,
         pose: QueryPose,
         displacement: V,
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
         admit: impl Fn(&Body) -> bool,
     ) -> Result<Option<QueryHit>, Error> {
         self.cast_hits(id, pose, displacement, hits)?;
@@ -809,7 +1029,7 @@ impl World {
         mut pose: QueryPose,
         displacement: V,
         offset: Real,
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
     ) -> Result<Option<QueryHit>, Error> {
         if let Shape::Capsule { radius, .. } = &mut pose.shape {
             *radius += offset;
@@ -844,9 +1064,10 @@ impl World {
         id: BodyId,
         pose: QueryPose,
         displacement: V,
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
     ) -> Result<(), Error> {
         crate::work::add(crate::work::Counter::CharacterCasts, 1);
+        hits.see(pose, displacement);
         let filter = QueryFilter {
             exclude: Some(id),
             ..QueryFilter::default()
@@ -868,17 +1089,53 @@ impl World {
         Ok(())
     }
 
+    /// The hit of `pose` swept by `displacement` on the solid body `blocker` alone, when the
+    /// motion runs into it: what [`Self::blocking_hit`] finds on that body among the world's.
+    /// `None` when the cast misses it, leaves it or fails.
+    fn blocker_hit(
+        &self,
+        id: BodyId,
+        pose: QueryPose,
+        displacement: V,
+        blocker: BodyId,
+        hits: &mut Hits,
+    ) -> Option<QueryHit> {
+        #[cfg(test)]
+        if still_tests::ASK_WORLD.with(core::cell::Cell::get) {
+            return None;
+        }
+        let target = self.index(blocker).ok()?;
+        if self.bodies[target].movable() {
+            return None;
+        }
+        crate::work::add(crate::work::Counter::CharacterCasts, 1);
+        hits.see(pose, displacement);
+        let filter = QueryFilter {
+            exclude: Some(id),
+            ..QueryFilter::default()
+        };
+        let asker = super::query::Asker::Character {
+            also: self.characters.exclude(id),
+        };
+        let cast = ShapeCast::new(pose, displacement);
+        self.shape_query_one(cast, filter, asker, target, hits)
+            .ok()?;
+        hits.iter()
+            .copied()
+            .find(|h| h.starts_overlapping || h.normal.dot(displacement) < 0.0)
+    }
+
     /// Rapier's step-up: room above, room on top of the step for `min_width`, and no
     /// too-steep slope there. Returns the lift and the forward nudge onto the step, or `None`
-    /// when the character cannot step.
+    /// when the character cannot step. `blocker` is the body the slide ran into.
     fn step_up(
         &self,
         id: BodyId,
         pose: QueryPose,
         rest: V,
         s: CharacterSettings,
-        step: Autostep,
-        hits: &mut Vec<QueryHit>,
+        (step, blocker): (Autostep, BodyId),
+        hits: &mut Hits,
     ) -> Result<Option<V>, Error> {
         let up = V::Y;
         let min_width = step.min_width + s.offset;
@@ -898,6 +1155,24 @@ impl World {
                 (h.fraction * reach - s.offset / approach).max(0.0)
             }
         };
+        let mut lifted = pose;
+        lifted.position += up * max_height;
+        let forward_reach = min_width + s.offset;
+        // The body the slide ran into often blocks the lifted character as well: a wall or a
+        // character taller than the step. When the lifted cast forward meets that body at
+        // least half an offset before its end, the same cast against the whole world reports
+        // that hit or an earlier one, and any such hit stops within `min_width` (`stop` is at
+        // most `fraction * reach - offset`): no step, whatever is above. So that body alone is
+        // asked first, and the two casts against the world are spared (#635). A clear or failed
+        // test decides nothing.
+        if self
+            .blocker_hit(id, lifted, forward * forward_reach, blocker, hits)
+            .is_some_and(|h| {
+                h.starts_overlapping || h.fraction * forward_reach <= min_width + 0.5 * s.offset
+            })
+        {
+            return Ok(None);
+        }
         let reach = max_height + s.offset;
         if self
             .blocking_hit(id, pose, up * reach, hits, solid)?
@@ -905,9 +1180,7 @@ impl World {
         {
             return Ok(None);
         }
-        let mut lifted = pose;
-        lifted.position += up * max_height;
-        let reach = min_width + s.offset;
+        let reach = forward_reach;
         if self
             .blocking_hit(id, lifted, forward * reach, hits, solid)?
             .is_some_and(|h| stop(&h, forward, reach) <= min_width)
@@ -946,7 +1219,7 @@ impl World {
         pose: QueryPose,
         reach: Real,
         min_up: Real,
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
     ) -> Result<Option<QueryHit>, Error> {
         let displacement = -V::Y * reach;
         self.cast_hits(id, pose, displacement, hits)?;
@@ -984,7 +1257,7 @@ impl World {
         id: BodyId,
         pose: QueryPose,
         s: CharacterSettings,
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
     ) -> Result<bool, Error> {
         let Shape::Capsule {
             half_segment,
@@ -1006,13 +1279,9 @@ impl World {
     }
 
     /// Everything `pose` overlaps except character `id` and its move's exclusion.
-    fn character_overlap(
-        &self,
-        id: BodyId,
-        pose: QueryPose,
-        hits: &mut Vec<QueryHit>,
-    ) -> Result<(), Error> {
+    fn character_overlap(&self, id: BodyId, pose: QueryPose, hits: &mut Hits) -> Result<(), Error> {
         crate::work::add(crate::work::Counter::CharacterOverlaps, 1);
+        hits.see(pose, V::ZERO);
         let filter = QueryFilter {
             exclude: Some(id),
             ..QueryFilter::default()
@@ -1050,7 +1319,7 @@ impl World {
         desired: V,
         autostep: Option<Autostep>,
         state: CharacterState,
-        hits: &mut Vec<QueryHit>,
+        hits: &mut Hits,
     ) -> Result<CharacterMoveResult, Error> {
         let s = state.settings;
         let up = V::Y;
@@ -1142,8 +1411,12 @@ impl World {
         // A zero-motion move from a verified clear pose neither slides nor depenetrates: what
         // it finds below depends only on the pose, its exclusion and static geometry, so the
         // last such move's outcome stands while none of them changed (#526).
+        //
+        // A move with motion from such a pose that left the character exactly there (a walker
+        // pressed against a wall or a crowd) slides, so its outcome depends on the request
+        // and the bodies near it too: it stands while those are unchanged as well (#635).
+        let motionless = flat(desired).length() <= s.offset * 1e-3;
         let still = (!planar
-            && flat(desired).length() <= s.offset * 1e-3
             && result.depenetration == V::ZERO
             && self.characters.verified_clear[slot] == Some((pose, self.elapsed)))
         .then(|| StillMove::key(pose));
@@ -1154,8 +1427,15 @@ impl World {
                     && last.exclude == exclude
                     && last.generation == generation
                     && last.revision == revision
+                    && last.blocked != motionless
             })
+            && (motionless || self.blocked_stands(id, slot, desired, autostep))
         {
+            if last.blocked {
+                let kept = &self.characters.blocked[slot];
+                result.translation = kept.translation;
+                result.contacts = kept.contacts;
+            }
             result.grounded = last.support.is_some();
             result.support = last.support;
             result.ground_contact = last.ground_contact;
@@ -1163,6 +1443,9 @@ impl World {
                 .set_clear(id, resolved.then_some(generation));
             return Ok(result);
         }
+        // From here on the queries' bounds are recorded: what a kept blocked move depends on.
+        hits.watch();
+        let mut pushing = false;
 
         // Collide and slide, keeping `offset` to every surface.
         let mut translation = V::ZERO;
@@ -1276,7 +1559,7 @@ impl World {
                 && self
                     .index(hit.body)
                     .is_ok_and(|i| !self.bodies[i].movable())
-                && let Some(lift) = self.step_up(id, pose, rest, s, step, hits)?
+                && let Some(lift) = self.step_up(id, pose, rest, s, (step, hit.body), hits)?
             {
                 pose.position += lift;
                 translation += lift;
@@ -1356,6 +1639,7 @@ impl World {
                         .min(push_budget)
                         .min(ceiling);
                     if wanted > s.offset * 1e-2 {
+                        pushing = true;
                         // Room past the pushed character, from the hits this cast already found.
                         let room = hits
                             .iter()
@@ -1458,22 +1742,30 @@ impl World {
         }
         // Walkable support is a contact facing up; only off it does the contact test run.
         result.ground_contact = result.grounded || self.ground_contact_at(id, pose, s, hits)?;
-        // Kept only when it did not snap, so the pose it leaves is the one it is keyed by.
-        self.characters.still[slot] =
-            still
-                .filter(|&key| StillMove::key(pose) == key)
-                .map(|pose| StillMove {
-                    pose,
-                    exclude,
-                    generation,
-                    revision,
-                    support,
-                    ground_contact: result.ground_contact,
-                });
-        if self.characters.still[slot].is_some() {
+        // Kept only when it did not snap, so the pose it leaves is the one it is keyed by; a
+        // move with motion only when it left the character there, pushed no one and its
+        // surroundings can be told apart later (#635).
+        let kept = still.filter(|&key| StillMove::key(pose) == key);
+        let beyond = match kept {
             // What the outcome's tests saw beyond the character: the support cast's reach
             // below it, the ground-contact probe's prediction all round (#633).
-            self.characters.still_reach = self.characters.still_reach.max(reach.max(predict));
+            Some(_) if motionless => Some(reach.max(predict)),
+            Some(_) if !pushing => {
+                self.keep_blocked(id, slot, (desired, autostep), &result, hits.seen)
+            }
+            _ => None,
+        };
+        self.characters.still[slot] = kept.zip(beyond).map(|(pose, _)| StillMove {
+            pose,
+            exclude,
+            generation,
+            revision,
+            support,
+            ground_contact: result.ground_contact,
+            blocked: !motionless,
+        });
+        if let Some(beyond) = beyond.filter(|_| kept.is_some()) {
+            self.characters.still_reach = self.characters.still_reach.max(beyond);
         }
         // Keep the inter-character separation hint. Static penetration is checked
         // independently from the physical pose on the next move.
@@ -1620,6 +1912,12 @@ mod still_tests {
 
     const STAND: Real = 0.5 + 0.3 + 0.0025;
 
+    std::thread_local! {
+        /// Makes every step-up ask the world, never the blocking body first: the reference the
+        /// shortcut is compared with.
+        pub(super) static ASK_WORLD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
     fn capsule(at: V) -> Body {
         let mut body = Body::new(Shape::capsule(0.5, 0.3), at, 1.0);
         body.external = true;
@@ -1727,6 +2025,271 @@ mod still_tests {
         assert!(world.characters.still[slot].is_none(), "its floor moved");
         let fallen = compare(&mut world, still, "floor sunk");
         assert!(!fallen.grounded);
+    }
+
+    /// A character walked up against a static wall on the floor, a kinematic box and a second
+    /// character away from it, and the walk it repeats.
+    fn pressed() -> (World, CharacterMove, [BodyId; 4]) {
+        let (mut world, id, _, platform) = sample();
+        let wall = world
+            .add_body(Body::keyed(
+                3,
+                Shape::Box(V(0.5, 2.0, 5.0)),
+                V(1.5, 2.0, 0.0),
+                0.0,
+            ))
+            .unwrap();
+        let other = world.add_body(capsule(V(0.0, STAND, 3.0))).unwrap();
+        world
+            .add_character(other, world.character_settings())
+            .unwrap();
+        let walk = CharacterMove {
+            body: id,
+            desired: V(0.05, 0.0, 0.0),
+            exclude: None,
+            autostep: Some(Autostep {
+                max_height: 0.3,
+                min_width: 0.2,
+            }),
+        };
+        let mut out = Vec::new();
+        for _ in 0..40 {
+            world.move_characters(&[walk], &mut out).unwrap();
+        }
+        assert_eq!(out[0].translation, V::ZERO, "against the wall");
+        assert!(out[0].grounded && out[0].contacts > 0);
+        (world, walk, [id, wall, platform, other])
+    }
+
+    /// Whether `movement` on `world` would be answered from the blocked move kept for it: a
+    /// poisoned contact count shows through.
+    fn reuses(world: &World, movement: CharacterMove) -> bool {
+        let mut world = world.clone();
+        let slot = movement.body.slot() as usize;
+        world.characters.blocked[slot].contacts = 99;
+        let mut out = Vec::new();
+        world.move_characters(&[movement], &mut out).unwrap();
+        out[0].contacts == 99
+    }
+
+    /// A move with motion that leaves the character where it stands is answered from the last
+    /// one's outcome while its pose, request and surroundings are unchanged, and found again
+    /// with a cold world's result after any of them changes (#635).
+    #[test]
+    fn a_blocked_move_is_kept_until_its_request_or_surroundings_change() {
+        let (mut world, walk, [id, wall, platform, other]) = pressed();
+        let slot = id.slot() as usize;
+        assert!(world.characters.still[slot].is_some_and(|kept| kept.blocked));
+        assert!(reuses(&world, walk), "an unchanged repeat");
+        compare(&mut world, walk, "repeat");
+
+        // Another request: found again, then kept in its turn.
+        let mut turned = walk;
+        turned.desired = V(0.05, 0.0, 0.001);
+        assert!(!reuses(&world, turned), "another displacement");
+        compare(&mut world, turned, "turned");
+        assert!(
+            !reuses(&world, walk),
+            "the turned move's outcome is kept now"
+        );
+        compare(&mut world, walk, "back");
+        let mut stepless = walk;
+        stepless.autostep = None;
+        assert!(!reuses(&world, stepless), "another step-up");
+        compare(&mut world, stepless, "stepless");
+        compare(&mut world, walk, "stepping again");
+        // Standing still between two walks keeps the zero-motion outcome instead.
+        let mut stand = walk;
+        stand.desired = V::ZERO;
+        compare(&mut world, stand, "standing");
+        assert!(world.characters.still[slot].is_some_and(|kept| !kept.blocked));
+        assert!(!reuses(&world, walk), "after standing");
+        compare(&mut world, walk, "walking again");
+        assert!(reuses(&world, walk));
+
+        // Bodies far from the character move: its outcome stands.
+        world
+            .set_kinematic_position(platform, V(3.0, 0.2, 0.0))
+            .unwrap();
+        world
+            .set_kinematic_position(other, V(0.0, STAND, 3.5))
+            .unwrap();
+        assert!(reuses(&world, walk), "far bodies moved");
+        compare(&mut world, walk, "far bodies moved");
+
+        // The kinematic box comes to hang over its head, in reach of the step-up, moves there,
+        // then leaves.
+        for (step, at) in [V(0.7, 1.85, 0.0), V(0.7, 1.8, 0.0), V(3.0, 0.1, 0.0)]
+            .into_iter()
+            .enumerate()
+        {
+            world.set_kinematic_position(platform, at).unwrap();
+            assert!(!reuses(&world, walk), "box step {step}");
+            compare(&mut world, walk, &format!("box step {step}"));
+            assert!(reuses(&world, walk), "kept beside the box, step {step}");
+        }
+
+        // The other character comes to stand beside it, shifts, then leaves.
+        for (step, at) in [
+            V(0.25, STAND, 0.45),
+            V(0.25, STAND, 0.46),
+            V(0.0, STAND, 3.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            world.set_kinematic_position(other, at).unwrap();
+            assert!(!reuses(&world, walk), "character step {step}");
+            compare(&mut world, walk, &format!("character step {step}"));
+            let rest = CharacterMove {
+                body: other,
+                desired: V::ZERO,
+                exclude: None,
+                autostep: None,
+            };
+            let mut out = Vec::new();
+            world.move_characters(&[rest], &mut out).unwrap();
+            compare(
+                &mut world,
+                walk,
+                &format!("beside the character, step {step}"),
+            );
+            assert!(reuses(&world, walk), "kept beside it, step {step}");
+        }
+
+        // A body beside it changes layers, a character joins or leaves the world, the wall
+        // moves or the layout changes: each finds the move again. A step alone does not.
+        for change in 0..7 {
+            match change {
+                0 => {
+                    world
+                        .set_kinematic_position(platform, V(0.7, 1.85, 0.0))
+                        .unwrap();
+                    compare(&mut world, walk, "box back");
+                    assert!(reuses(&world, walk));
+                    world
+                        .set_layers(platform, CollisionLayers3d::new(0, 0))
+                        .unwrap();
+                }
+                1 => {
+                    world.remove_body(other).unwrap();
+                }
+                2 => {
+                    let next = world.add_body(capsule(V(0.0, STAND, 3.0))).unwrap();
+                    world
+                        .add_character(next, world.character_settings())
+                        .unwrap();
+                }
+                3 => world.set_static_position(wall, V(1.6, 2.0, 0.0)).unwrap(),
+                4 => world.set_static_position(wall, V(1.5, 2.0, 0.0)).unwrap(),
+                5 => {
+                    world
+                        .add_body(Body::keyed(
+                            9,
+                            Shape::Box(V(0.5, 0.5, 0.5)),
+                            V(40.0, 0.5, 0.0),
+                            0.0,
+                        ))
+                        .unwrap();
+                }
+                _ => {
+                    world.step(1.0 / 60.0).unwrap();
+                }
+            }
+            // A step moves none of the bodies here: the outcome stands across it.
+            assert_eq!(reuses(&world, walk), change == 6, "change {change}");
+            for _ in 0..40 {
+                compare(&mut world, walk, &format!("change {change}"));
+            }
+            assert!(reuses(&world, walk), "kept after change {change}");
+        }
+    }
+
+    /// The step-up asks the body the slide ran into before the world (#635): walks into a wall,
+    /// a low ledge, a ledge under a low ceiling and another character, head-on and at angles,
+    /// end where they do when every step-up asks the world.
+    #[test]
+    fn asking_the_blocker_first_never_changes_a_step_up() {
+        let build = || {
+            let (mut world, id, _, _) = sample();
+            let mut add = |key, half: V, at: V| {
+                world
+                    .add_body(Body::keyed(key, Shape::Box(half), at, 0.0))
+                    .unwrap()
+            };
+            // A wall to the east, a ledge it can step to the north, a ledge under a ceiling to
+            // the west and a rise too high to step to the south.
+            add(3, V(0.5, 2.0, 5.0), V(2.5, 2.0, 0.0));
+            add(4, V(5.0, 0.1, 0.5), V(0.0, 0.1, 2.5));
+            add(5, V(0.5, 0.1, 5.0), V(-2.5, 0.1, 0.0));
+            add(6, V(0.5, 0.1, 5.0), V(-2.5, 1.75, 0.0));
+            add(7, V(5.0, 0.25, 0.5), V(0.0, 0.25, -2.5));
+            let other = world.add_body(capsule(V(1.0, STAND, 1.0))).unwrap();
+            world
+                .add_character(other, world.character_settings())
+                .unwrap();
+            (world, id)
+        };
+        let step = Some(Autostep {
+            max_height: 0.3,
+            min_width: 0.2,
+        });
+        let mut stepped = 0;
+        for heading in 0..24 {
+            let angle = heading as Real * core::f32::consts::TAU / 24.0;
+            let desired = V(libm::cosf(angle), 0.0, libm::sinf(angle)) * 0.07;
+            let (mut world, id) = build();
+            let (mut plain, _) = build();
+            let (mut out, mut expected) = (Vec::new(), Vec::new());
+            for tick in 0..60 {
+                let movement = CharacterMove {
+                    body: id,
+                    desired,
+                    exclude: None,
+                    autostep: step,
+                };
+                world.move_characters(&[movement], &mut out).unwrap();
+                ASK_WORLD.with(|ask| ask.set(true));
+                plain.move_characters(&[movement], &mut expected).unwrap();
+                ASK_WORLD.with(|ask| ask.set(false));
+                assert_eq!(out, expected, "heading {heading}, tick {tick}");
+                assert_eq!(
+                    world.body(id).unwrap().position,
+                    plain.body(id).unwrap().position,
+                    "heading {heading}, tick {tick}"
+                );
+                stepped += u32::from(out[0].translation.1 > 0.05);
+            }
+        }
+        assert!(stepped > 0, "some walk stepped onto a ledge");
+    }
+
+    /// A move that tries to push another character is never kept: how far that one can be
+    /// pushed depends on its own surroundings (#635).
+    #[test]
+    fn a_move_that_pushes_is_not_kept() {
+        let (mut world, walk, [id, _, _, other]) = pressed();
+        let pushing = CharacterSettings {
+            max_push: Some(0.02),
+            ..world.character_settings()
+        };
+        world.add_character(id, pushing).unwrap();
+        world.add_character(other, pushing).unwrap();
+        // The other character stands between it and the wall.
+        world
+            .set_kinematic_position(id, V(0.0, STAND, 0.0))
+            .unwrap();
+        world
+            .set_kinematic_position(other, V(0.65, STAND, 0.0))
+            .unwrap();
+        let slot = id.slot() as usize;
+        for step in 0..40 {
+            compare(&mut world, walk, &format!("push {step}"));
+            assert!(
+                world.characters.still[slot].is_none_or(|kept| !kept.blocked),
+                "push {step}"
+            );
+        }
     }
 
     #[test]
