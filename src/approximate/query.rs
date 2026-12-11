@@ -26,7 +26,7 @@ impl QueryPose {
             orientation: Quaternion::IDENTITY,
         }
     }
-    fn body(self) -> Option<Body> {
+    pub(super) fn body(self) -> Option<Body> {
         if matches!(
             self.shape,
             Shape::TriangleMesh { .. } | Shape::ConvexHull { .. } | Shape::Compound(_)
@@ -271,9 +271,34 @@ impl World {
         hits: &mut Vec<QueryHit>,
         prune: bool,
     ) -> Result<QueryStats, Box<QueryFailure>> {
+        self.shape_query_among(pose, cast, (filter, asker), hits, (prune, None))
+    }
+    /// The hit a shape query for `asker` reports for the body at storage position `target`
+    /// alone: what [`Self::shape_query`] lists for that body, without asking the tree or testing
+    /// any other.
+    pub(super) fn shape_query_one(
+        &self,
+        cast: ShapeCast,
+        filter: QueryFilter,
+        asker: Asker,
+        target: usize,
+        hits: &mut Vec<QueryHit>,
+    ) -> Result<QueryStats, Box<QueryFailure>> {
+        let only = Some(target as u32);
+        self.shape_query_among(cast.pose, Some(cast), (filter, asker), hits, (true, only))
+    }
+    fn shape_query_among(
+        &self,
+        pose: QueryPose,
+        cast: Option<ShapeCast>,
+        (filter, asker): (QueryFilter, Asker),
+        hits: &mut Vec<QueryHit>,
+        (prune, only): (bool, Option<u32>),
+    ) -> Result<QueryStats, Box<QueryFailure>> {
         hits.clear();
         let mut stats = QueryStats::default();
-        let result = self.collect_shape_hits(pose, cast, (filter, asker), hits, prune, &mut stats);
+        let result =
+            self.collect_shape_hits(pose, cast, (filter, asker), hits, (prune, only), &mut stats);
         if result.is_err() {
             hits.clear();
         }
@@ -297,7 +322,7 @@ impl World {
         cast: Option<ShapeCast>,
         (filter, asker): (QueryFilter, Asker),
         hits: &mut Vec<QueryHit>,
-        prune: bool,
+        (prune, only): (bool, Option<u32>),
         stats: &mut QueryStats,
     ) -> Result<(), QueryFailureReason> {
         let mut query = pose.body().ok_or(QueryFailureReason::InvalidInput)?;
@@ -314,7 +339,7 @@ impl World {
         stats.query_bound_preparations += 1;
         let sweep_bounds = (min.min(min + displacement), max.max(max + displacement));
         // Tree preselection, in BodyId order so results and failures match a full scan.
-        let candidates =
+        let preselect = || {
             (prune && self.query_tree.current(self.bookkeeping.generation)).then(|| {
                 let tree = &self.query_tree;
                 let m = tree.magnitude;
@@ -362,7 +387,18 @@ impl World {
                     found.sort_by_order(&self.bodies);
                 }
                 found
-            });
+            })
+        };
+        // One named body is tested on its own, as it is among any candidates: each target
+        // gives its hit without regard to the others.
+        let candidates = match only {
+            Some(index) => {
+                let mut found = Candidates::default();
+                found.push(index);
+                Some(found)
+            }
+            None => preselect(),
+        };
         // Without the tree: every live body, in body order (the tests' exhaustive reference).
         let scan = candidates.is_none().then(|| {
             if prune {

@@ -1614,6 +1614,106 @@
       ]
     },
     {
+      "id": "repeat-blocked-move",
+      "description": "World::move_characters of a crowd of 3D characters, each pressed against one of the town's boxes and walking into it with a step-up: the batch repeated once every character is blocked where it stands.",
+      "publicContract": "physics_engine::approximate::World::move_characters",
+      "dimensions": {
+        "bodies": {
+          "description": "static bodies in the world"
+        },
+        "characters": {
+          "description": "blocked characters in the crowd and the batch"
+        }
+      },
+      "scalePoints": [
+        {
+          "bodies": 4096,
+          "characters": 8
+        },
+        {
+          "bodies": 4096,
+          "characters": 16
+        },
+        {
+          "bodies": 4096,
+          "characters": 32
+        },
+        {
+          "bodies": 4096,
+          "characters": 64
+        },
+        {
+          "bodies": 4096,
+          "characters": 128
+        },
+        {
+          "bodies": 512,
+          "characters": 32
+        },
+        {
+          "bodies": 1024,
+          "characters": 32
+        },
+        {
+          "bodies": 2048,
+          "characters": 32
+        },
+        {
+          "bodies": 8192,
+          "characters": 32
+        },
+        {
+          "bodies": 16384,
+          "characters": 32
+        }
+      ],
+      "metrics": [
+        {
+          "name": "tree-nodes",
+          "unit": "nodes",
+          "signal": "operation-count",
+          "notes": "A move with motion that left the character where it stood is answered from the outcome the last one kept while its pose, request, exclusion, the layout, the static geometry in its reach and the bodies beside it are unchanged (#635): one descent of the moving-body tree per character lists those bodies, and nothing is cast. 56, 168, 454, 832, 1920 nodes at 8..128 characters, 454 at every world size. The batch that first finds them blocked, as every batch did before, casts three times per character and tests as many bodies exactly: 454 nodes at 8 characters, 12,384 at 128.",
+          "growth": [
+            {
+              "dimension": "characters",
+              "bound": "linearithmic"
+            },
+            {
+              "dimension": "bodies",
+              "bound": "constant"
+            }
+          ]
+        },
+        {
+          "name": "tree-nodes-per-character",
+          "unit": "nodes",
+          "signal": "operation-count",
+          "budget": {
+            "max": 32
+          },
+          "notes": "The depth of the moving-body tree: 7 to 15 nodes here."
+        },
+        {
+          "name": "exact-tests",
+          "unit": "tests",
+          "signal": "operation-count",
+          "budget": {
+            "max": 0
+          },
+          "notes": "A kept blocked move tests nothing exactly."
+        },
+        {
+          "name": "full-scan-bodies",
+          "unit": "bodies",
+          "signal": "operation-count",
+          "budget": {
+            "max": 0
+          },
+          "notes": "Bodies visited through the O(n) stale-tree fallback scan, or characters marked for an overlap re-check by it, totalled over every query of a point (#414). Every public mutator keeps the query tree current and every step ends with a sync, so queries never take it; the fallback stays only as a debug-asserted safety net."
+        }
+      ]
+    },
+    {
       "id": "terrain-ray",
       "description": "World::cast_ray_first against heightfield terrain, rays crossing `cellsCrossed` cells; 16 queries per point.",
       "publicContract": "physics_engine::approximate::World::cast_ray_first",

@@ -337,6 +337,20 @@ platform costs the characters standing elsewhere nothing. A repeated batch then 
 a step only the overlap check that re-verifies the pose runs. The kept outcome is derived per
 character slot, cleared when a character is added or removed, absent after a checkpoint restore,
 and not checkpointed.
+A move with motion that leaves the character exactly where it stood (a walker pressed against a
+wall, a ledge it cannot step or a crowd) keeps its whole result the same way (#635). It slides,
+so its outcome also depends on the request and on every body its casts could meet: it is reused
+only for the same bitwise displacement and step-up, while the same characters are registered, no
+body changed layers, and every non-static body whose bounds meet the bounds of the move's casts
+stands in the same bitwise pose (one lookup of the moving-body tree per reuse; at most 16 such
+bodies, a move in a denser crowd is not kept). A move that tried to push another character, or
+whose casts reached farther beyond the character than it is tall, is not kept. A repeated batch
+of blocked walkers then makes no shape query either.
+A step-up first asks the body the slide ran into: when the cast forward from the lifted pose
+meets that body at least half an offset before its end, the same cast against the world reports
+that hit or an earlier one and the step is refused whatever is above, so the casts against the
+world are not made (#635). The result is the one those casts give; only a failing cast they would
+have made is no longer reported.
 `CharacterSettings::plane: Some(height)` makes a planar character: it moves only horizontally
 at its height, needs no floor collider and is always grounded with `support` `None`.
 Depenetration leaves static and kinematic bodies, not other characters.

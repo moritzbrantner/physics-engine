@@ -290,6 +290,8 @@ impl World {
         self.bodies[i].layers = layers;
         self.static_revision += u64::from(self.bodies[i].is_static());
         self.still_revision += u64::from(self.bodies[i].is_static());
+        // A kept blocked move depends on the layers of every body beside it (#635).
+        self.characters.surroundings_changed();
         if solid {
             wake.extend(self.sleepers_touching(&self.bodies[i]));
         }

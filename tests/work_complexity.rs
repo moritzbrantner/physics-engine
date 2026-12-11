@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use physics_engine::{
     BodyId, CollisionLayers3d,
     approximate::{
-        Body, BodyStorage, CharacterMove, CharacterMoveResult, CheckpointContext, CompoundChild,
-        Config, DistanceJoint, Error, HeightfieldDesc, Medium, Motor, PreparedCompound, Quaternion,
-        QueryFilter, QueryHit, QueryPose, RayCast, RayHit, RevoluteJoint, Shape, ShapeCast,
-        Vector as V, World,
+        Autostep, Body, BodyStorage, CharacterMove, CharacterMoveResult, CheckpointContext,
+        CompoundChild, Config, DistanceJoint, Error, HeightfieldDesc, Medium, Motor,
+        PreparedCompound, Quaternion, QueryFilter, QueryHit, QueryPose, RayCast, RayHit,
+        RevoluteJoint, Shape, ShapeCast, Vector as V, World,
     },
     work::{self, Counter},
 };
@@ -1312,6 +1312,70 @@ fn moving_a_static_body_leaves_standing_characters_their_support() {
     }
     judge(
         "place-static-standing",
+        &samples,
+        &[
+            ("tree-nodes", "bodies", "constant"),
+            ("exact-tests", "", "zero"),
+            NO_FULL_SCAN,
+        ],
+    );
+}
+
+/// A crowd of characters each pressed against a box of the town repeats its walk into it
+/// (#635): a move with motion that left the character where it stood is answered from the last
+/// one's outcome while its pose, request and surroundings are unchanged, so the batch makes no
+/// cast, only one descent of the moving-body tree per character for the bodies beside it.
+/// Before, every blocked character slid and tried its step again each batch (MMORPG: walkers
+/// pressed against walls and one another, 84 % of a crowded zone's tick).
+#[test]
+fn blocked_characters_repeat_their_walk_without_a_cast() {
+    let mut samples = Vec::new();
+    let mut out: Vec<CharacterMoveResult> = Vec::new();
+    for (log2, m) in placement_points() {
+        let mut w = town(log2);
+        let settings = w.character_settings();
+        let walk: Vec<_> = (0..m as usize)
+            .map(|c| {
+                // West of its box, a hand from the face.
+                let p = cell(c % 8, c / 8) - V(BOX + 0.15, 0.0, 0.0);
+                let mut body = Body::keyed(1_000_000 + c as u64, Shape::capsule(0.2, 0.1), p, 1.0);
+                body.external = true;
+                let id = w.add_body(body).unwrap();
+                w.add_character(id, settings).unwrap();
+                CharacterMove {
+                    body: id,
+                    desired: V(0.02, 0.0, 0.0),
+                    exclude: None,
+                    autostep: Some(Autostep {
+                        max_height: 0.15,
+                        min_width: 0.1,
+                    }),
+                }
+            })
+            .collect();
+        for _ in 0..8 {
+            w.move_characters(&walk, &mut out).unwrap();
+        }
+        assert!(
+            out.iter()
+                .all(|r| r.translation == V::ZERO && r.contacts > 0),
+            "pressed against the boxes"
+        );
+        let first = out.clone();
+        let (n, e, f) = counted(|| w.move_characters(&walk, &mut out).unwrap());
+        assert_eq!(out, first);
+        samples.push((
+            vec![("bodies", 1u64 << log2), ("characters", m)],
+            vec![
+                ("tree-nodes", n),
+                ("exact-tests", e),
+                ("tree-nodes-per-character", n / m),
+                ("full-scan-bodies", f),
+            ],
+        ));
+    }
+    judge(
+        "repeat-blocked-move",
         &samples,
         &[
             ("tree-nodes", "bodies", "constant"),
