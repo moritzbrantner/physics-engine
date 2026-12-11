@@ -326,8 +326,7 @@ impl World {
         if !v.finite() || v.abs().max_component() >= 1e12 {
             return Err(Error::InvalidInput);
         }
-        self.sort_storage();
-        let i = self.index(id)?;
+        let mut i = self.index(id)?;
         if self.bodies[i].mass == 0.0 {
             return if v == Vector::ZERO {
                 Ok(())
@@ -336,7 +335,7 @@ impl World {
             };
         }
         if self.bodies[i].velocity != v {
-            self.wake_island(self.bodies[i].order);
+            i = self.wake_for_input(i);
             self.bodies[i].velocity = v;
         }
         Ok(())
@@ -350,8 +349,7 @@ impl World {
         if !j.finite() || !world_point.finite() {
             return Err(Error::InvalidInput);
         }
-        self.sort_storage();
-        let i = self.index(id)?;
+        let mut i = self.index(id)?;
         if !self.bodies[i].movable() {
             return Err(Error::InvalidInput);
         }
@@ -362,7 +360,7 @@ impl World {
             return Err(Error::InvalidInput);
         }
         if j != Vector::ZERO {
-            self.wake_island(self.bodies[i].order);
+            i = self.wake_for_input(i);
         }
         self.bodies[i].impulse = pending;
         self.bodies[i].angular_impulse = spin;
@@ -372,8 +370,7 @@ impl World {
         if !force.finite() {
             return Err(Error::InvalidInput);
         }
-        self.sort_storage();
-        let i = self.index(id)?;
+        let mut i = self.index(id)?;
         if !self.bodies[i].movable() {
             return Err(Error::InvalidInput);
         }
@@ -382,10 +379,21 @@ impl World {
             return Err(Error::InvalidInput);
         }
         if force != Vector::ZERO {
-            self.wake_island(self.bodies[i].order);
+            i = self.wake_for_input(i);
         }
         self.bodies[i].force = total;
         Ok(())
+    }
+    /// Returns the body's current index after waking its island. Only a traversal
+    /// needs ordered storage. Inputs to an all-awake world can use the validated slot.
+    pub(super) fn wake_for_input(&mut self, i: usize) -> usize {
+        if !self.bookkeeping.activity.any_sleeper() || !self.bodies[i].movable() {
+            return i;
+        }
+        let (id, order) = (self.bodies[i].id, self.bodies[i].order);
+        self.sort_storage();
+        self.wake_island(order);
+        self.slot_index(id.slot())
     }
     pub(super) fn wake_island(&mut self, root: Order) -> u64 {
         debug_assert!(
@@ -515,15 +523,13 @@ impl World {
         };
         let id = self.bodies[i].order;
         let up = (-self.scene.gravity).unit();
-        self.cache
-            .iter()
-            .chain(self.parked.iter())
-            .any(|(&(a, b), p)| {
-                crate::work::add(crate::work::Counter::CachedPairVisits, 1);
-                p.iter().any(|p| {
-                    (b == id && p.normal.dot(up) > 0.5) || (a == id && p.normal.dot(up) < -0.5)
-                })
+        let supports = |(&(a, b), p): (&(Order, Order), &Vec<super::CachedPoint>)| {
+            crate::work::add(crate::work::Counter::CachedPairVisits, 1);
+            p.iter().any(|p| {
+                (b == id && p.normal.dot(up) > 0.5) || (a == id && p.normal.dot(up) < -0.5)
             })
+        };
+        self.cache.iter().any(supports) || self.parked.for_body(id).any(supports)
     }
     /// A resting body's bounds change between `before` and its current bounds (it moved, was
     /// added or is about to be removed): broad-phase boxes near either may lack its leaf.

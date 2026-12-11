@@ -359,3 +359,24 @@ fn box_on_the_plane_settles_and_sleeps() {
         b.position
     );
 }
+
+#[test]
+fn removing_a_halfspace_without_history_discovers_sleepers_after_an_awake_removal() {
+    let mut w = World::new(Config {
+        warm_start: false,
+        ..Config::default()
+    })
+    .unwrap();
+    let ball = w
+        .add_body(Body::new(Shape::Sphere(0.25), V(0.0, 0.25, 0.0), 1.0))
+        .unwrap();
+    let floor = Body::new(Shape::HalfSpace, V::ZERO, 0.0);
+    let first = w.add_body(floor.clone()).unwrap();
+    w.remove_body(first).unwrap();
+    let second = w.add_body(floor).unwrap();
+    w.set_sleeping(ball, true).unwrap();
+    w.remove_body(second).unwrap();
+    assert!(!w.is_sleeping(ball));
+    w.step(1.0 / 60.0).unwrap();
+    assert!(w.body(ball).unwrap().velocity.1 < 0.0);
+}

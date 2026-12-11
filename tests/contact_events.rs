@@ -501,3 +501,26 @@ fn changing_layers_stops_and_starts_contacts_and_wakes_only_partners() {
         Err(Error::MissingBody(other))
     );
 }
+
+#[test]
+fn disabling_a_supports_layers_wakes_its_sleeper_without_contact_history() {
+    let mut w = World::new(Config {
+        warm_start: false,
+        ..Config::default()
+    })
+    .unwrap();
+    let support = w.add_body(plate(PLATE, 0.0)).unwrap();
+    let layers = CollisionLayers3d::new(1, 1);
+    let mut body = crate_at(CRATE, 0.0, 0.35);
+    body.layers = layers;
+    let touching = w.add_body(body).unwrap();
+    let distant = w.add_body(crate_at(CRATE + 1, 5.0, 0.35)).unwrap();
+    for id in [touching, distant] {
+        w.set_sleeping(id, true).unwrap();
+    }
+    w.set_layers(support, CollisionLayers3d::new(2, 2)).unwrap();
+    assert!(!w.is_sleeping(touching));
+    assert!(w.is_sleeping(distant));
+    w.step(DT).unwrap();
+    assert!(w.body(touching).unwrap().velocity.1 < 0.0);
+}

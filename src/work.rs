@@ -100,8 +100,18 @@ counters! {
     SleptBodies,
     /// Sleep-to-awake transition attempts, including wakes outside rigid steps.
     WokenBodies,
+    /// Body records inspected to resolve generational handles.
+    BodyLookupProbes,
+    /// Bodies examined while discovering sleeping neighbors of changed geometry.
+    SleeperCandidates,
+    /// Sorted batch entries examined to find the partner of an overlapping character.
+    BatchSearchProbes,
+    /// Joint records inspected by commands and state queries using a JointId.
+    JointLookupProbes,
+    /// Checkpoint body records visited to resolve saved terrain and hull slots during enumeration or restore.
+    CheckpointGeometryProbes,
 }
-const COUNTERS: usize = Counter::WokenBodies as usize + 1;
+const COUNTERS: usize = Counter::CheckpointGeometryProbes as usize + 1;
 
 #[cfg(feature = "work-counters")]
 std::thread_local! {

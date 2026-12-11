@@ -155,7 +155,11 @@ impl World {
     }
     /// Sleeping bodies within `margin` of `body` (any pose; its `cached_bounds` must match it).
     pub(super) fn sleepers_within(&self, body: &Body, margin: Real) -> Vec<Order> {
+        if !self.bookkeeping.activity.any_sleeper() {
+            return Vec::new();
+        }
         let touches = |b: &Body| {
+            crate::work::add(crate::work::Counter::SleeperCandidates, 1);
             b.id != BodyId::NONE
                 && b.id != body.id
                 && b.sleeping

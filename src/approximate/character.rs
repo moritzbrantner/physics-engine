@@ -746,7 +746,14 @@ impl World {
                     continue;
                 }
                 let push = n_flat.unit() * (state.settings.offset - h.separation);
-                match batch.iter().find(|b| moves[b.1].body == h.body) {
+                // The batch is sorted by body order, then input index. Keep the first
+                // request for a partner when the caller supplied that character twice.
+                let order = self.bodies[self.slot_index(h.body.slot())].order;
+                let at = batch.partition_point(|entry| {
+                    crate::work::add(crate::work::Counter::BatchSearchProbes, 1);
+                    entry.0 < order
+                });
+                match batch.get(at).filter(|entry| entry.0 == order) {
                     Some(&(_, other, _)) => {
                         let half = push * 0.5;
                         self.shift_character(id, half)?;

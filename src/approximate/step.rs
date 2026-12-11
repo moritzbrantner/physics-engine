@@ -176,6 +176,9 @@ impl World {
             && last.key == key
             && last.children == children
         {
+            if impulse > last.strongest.0 {
+                last.strongest = (impulse, normal);
+            }
             last.impulse += impulse;
             last.normal += normal * impulse;
             last.point += point * impulse;
@@ -186,6 +189,7 @@ impl World {
             ids: (a.id, b.id),
             children,
             impulse,
+            strongest: (impulse, normal),
             normal: normal * impulse,
             point: point * impulse,
         });
@@ -223,9 +227,9 @@ impl World {
                 // Opposed normals cancelled: the largest contribution's (the first on ties).
                 let largest = run
                     .iter()
-                    .reduce(|x, y| if y.impulse > x.impulse { y } else { x })
+                    .reduce(|x, y| if y.strongest.0 > x.strongest.0 { y } else { x })
                     .expect("a run is not empty");
-                normal = largest.normal.unit();
+                normal = largest.strongest.1;
             }
             let child = |k: u32| (k != super::contact::NO_CHILD).then_some(k);
             out.push(super::ContactImpulse {
@@ -2231,5 +2235,39 @@ impl Constraint {
                     || (responses[i].inverse_mass.is_finite()
                         && (!self.spin || self.angular[side].iter().all(|v| v.finite())))
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::approximate::Config;
+
+    #[test]
+    fn cancelled_impulse_normals_keep_the_strongest_contribution() {
+        let mut w = World::new(Config::default()).unwrap();
+        for x in 0..3 {
+            w.add_body(Body::new(Shape::Sphere(0.1), Vector::X * x as Real, 1.0))
+                .unwrap();
+        }
+        let children = contact::NO_CHILDREN;
+        // The middle contribution coalesces with the first. The fourth record
+        // belongs to the same contact after an intervening, unrelated contact.
+        w.record_impulse((0, 1), children, Vector::Y, Vector::ZERO, 3.0);
+        w.record_impulse((0, 1), children, -Vector::Y, Vector::X, 2.0);
+        w.record_impulse((0, 2), children, Vector::X, Vector::ZERO, 1.0);
+        w.record_impulse((0, 1), children, -Vector::Y, Vector::X, 1.0);
+        let all = w.take_contact_impulses();
+        assert_eq!(all[0].normal, Vector::Y);
+        assert_eq!(all[0].normal_impulse, 6.0);
+        assert_eq!(all[0].point, Vector::X * 0.5);
+
+        w.record_impulse((0, 1), children, Vector::Y, Vector::ZERO, 2.0);
+        w.record_impulse((0, 1), children, -Vector::Y, Vector::ZERO, 2.0);
+        assert_eq!(
+            w.take_contact_impulses()[0].normal,
+            Vector::Y,
+            "first on ties"
+        );
     }
 }

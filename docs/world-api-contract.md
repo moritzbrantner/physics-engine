@@ -120,7 +120,8 @@ When to pick which:
   build waits in the moving tree and joins a rebuild only once it has stayed for two step ends,
   so fixed bodies added for one step and removed after it (a transient lane's resting pieces,
   #523) never rebuild the wide tree. The trees change which bodies are tested, never a result.
-- `has_support` is a solver-facing support predicate.
+- `has_support` checks the active contacts, then looks up the body on both sides of the
+  parked contact index. Unrelated sleeping contacts add no pair visits.
 
 ## Terrain
 
@@ -577,7 +578,8 @@ contact did over the step:
   change on top, so a game thresholds the impulse (or impulse over effective mass) per step. As
   Rapier's `ContactPair::total_impulse`, which also sums over the step.
 - `normal` is the impulse-weighted unit normal from `a` toward `b` (the impulse pushes `b` along
-  it); `point` the impulse-weighted world point midway between the surfaces, at the pose each
+  it). If the weighted normals cancel, the largest individual contribution supplies the normal
+  (first on a tie). `point` is the impulse-weighted world point midway between the surfaces, at the pose each
   row was solved from.
 - Ordered as contact events (`a` before `b` in body order, then by `b`), then by `child_a` and
   `child_b`: identical across worker counts and storage modes. A body retired on impact keeps its
@@ -632,8 +634,9 @@ Rapier's default.
   `set_kinematic_position` or `move_characters` carries no velocity, so a rope follows it only through the 3 m/s
   position correction; a consumer dragging with a character sets the anchor body's velocity.
 - **Cost.** O(joints) per substep (rows and the wake test visit every joint, asleep or not);
-  nothing without joints. Lookups and `remove_joint` are O(joints); `remove_body` adds
-  O(joints) while the world has joints. `work::Counter::JointRows` counts the visits
+  nothing without joints. Id lookups take O(log joints) through the live id index and sorted
+  records. Removing one joint shifts up to O(joints) records. Body removal visits O(joints) records and drops each
+  removed id from the index in O(log joints). `work::Counter::JointRows` counts the visits
   (`step-joints` complexity contract).
 - **Failure and checkpoints.** A failed step restores every joint impulse with the rest of the
   transaction. Worlds with joints are not checkpointed: `checkpoint` returns
@@ -706,7 +709,7 @@ a wheel mounted about a different axis drives that way and nothing corrects it.
 - **Exact continuation.** With `warm_start` off nothing about a revolute joint crosses a step
   boundary but its definition and motor command: a world rebuilt from read-back bodies, the same
   joints and the same commands steps bit-identically (`tests/revolute_joints.rs`).
-- **Cost.** O(revolute joints) per substep and per pass; lookups O(joints); adding or removing
+- **Cost.** O(revolute joints) per substep and per pass; id lookups O(log joints); adding or removing
   one O(joints · log). `work::Counter::JointRows` counts the record visits
   (`step-revolute-joints` complexity contract).
 - **Failure and checkpoints.** A failed step restores every revolute impulse, torque and

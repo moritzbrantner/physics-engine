@@ -113,13 +113,19 @@ impl World {
     }
     /// O(1) slot lookup; a stale generation never matches.
     pub(super) fn index(&self, id: BodyId) -> Result<usize, Error> {
-        self.slots
+        let slot = self
+            .slots
             .get(id.slot() as usize)
             .filter(|s| s.generation == id.generation() && s.index != FREE_SLOT)
-            .map(|s| s.index as usize)
-            .filter(|&i| self.bodies.get(i).is_some_and(|b| b.id == id))
-            // Mid-step layout changes (retirement) refresh slots only at the step's end.
-            .or_else(|| self.bodies.iter().position(|b| b.id == id))
+            .ok_or(Error::MissingBody(id))?;
+        let i = slot.index as usize;
+        crate::work::add(crate::work::Counter::BodyLookupProbes, 1);
+        // Retirement shifts live slots immediately. Before step commit a retired
+        // slot can still point at its successor or just beyond the end.
+        self.bodies
+            .get(i)
+            .filter(|b| b.id == id)
+            .map(|_| i)
             .ok_or(Error::MissingBody(id))
     }
     /// The live body with game key `key`.

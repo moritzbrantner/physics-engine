@@ -124,9 +124,7 @@ impl World {
             Some(_) => return Err(Error::InvalidInput),
             None => None,
         };
-        self.sort_storage();
-        let i = self.index(id)?;
-        self.wake_island(self.bodies[i].order);
+        let i = self.wake_for_input(i);
         self.bodies[i].medium = state;
         Ok(())
     }
