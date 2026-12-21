@@ -54,4 +54,5 @@ pub mod rigid_mesh;
 
 pub mod brook_edge;
 pub mod crease;
+pub mod overhang;
 pub mod steep_jump;
