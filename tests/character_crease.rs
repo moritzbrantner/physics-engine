@@ -163,3 +163,43 @@ fn the_crease_slide_is_deterministic() {
     );
     assert_eq!(a.body(ca).unwrap().position, b.body(cb).unwrap().position);
 }
+
+/// Running along the ground in under an overhang and pressing on into it a little off head-on
+/// (mmorpg#1660): the ground blocks the slide down the underside and the underside the slide
+/// along the ground, so the character slides along the crease they meet in by the run's
+/// sideways share, as Rapier's slide does, instead of stopping.
+#[test]
+fn a_run_pressed_under_an_overhang_slides_along_it() {
+    let mut w = World::new(Config {
+        gravity: V::ZERO,
+        ..Config::default()
+    })
+    .unwrap();
+    w.add_body(Body::keyed(1, Shape::HalfSpace, V::ZERO, 0.0))
+        .unwrap();
+    // A 60° underside reaching down to 0.6 m at x = 2.
+    let a = 60f32.to_radians();
+    let n = V(-libm::sinf(a), -libm::cosf(a), 0.0);
+    let mut rock = Body::keyed(2, Shape::HalfSpace, V(2.0, 0.6, 0.0), 0.0);
+    rock.orientation = facing(n);
+    w.add_body(rock).unwrap();
+    let c = character(&mut w, V(0.0, HALF + RADIUS + 0.0025, 0.0));
+    let heading = 1f32.to_radians();
+    let desired = V(libm::cosf(heading), 0.0, libm::sinf(heading)) * 0.05;
+    let mut pressed = 0;
+    for tick in 0..60 {
+        let moved = step(&mut w, c, desired).translation;
+        if moved.0 < desired.0 * 0.5 {
+            pressed += 1;
+            assert!(
+                (moved.2 - desired.2).abs() <= desired.2 * 0.01 && moved.0.abs() <= 1e-4,
+                "tick {tick}: pressed under the overhang, the run slides along it: {moved:?}"
+            );
+        }
+    }
+    assert!(pressed > 10, "the run reaches the overhang");
+    let p = w.body(c).unwrap().position;
+    let top = p + V(0.0, HALF, 0.0) - V(2.0, 0.6, 0.0);
+    assert!(top.dot(n) >= RADIUS, "{p:?} clear of the underside");
+    assert!(p.1 >= HALF + RADIUS, "{p:?} clear of the ground");
+}

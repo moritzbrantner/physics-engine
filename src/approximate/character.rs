@@ -1466,8 +1466,9 @@ impl World {
         let mut perch: Option<(V, V)> = None;
         let mut lean = V::ZERO;
         let mut ridge = V::ZERO;
-        // The static face too steep to stand on that the slide met last, if the last hit was one.
-        let mut steep: Option<V> = None;
+        // The static surface the slide met last, if the last hit was one, and whether it was too
+        // steep to stand on.
+        let mut last_face: Option<(V, bool)> = None;
         for _ in 0..s.max_slides {
             let length = remaining.length();
             if length <= s.offset * 1e-3 {
@@ -1571,7 +1572,7 @@ impl World {
                 pose.position += lift;
                 translation += lift;
                 remaining = rest - lift;
-                steep = None;
+                last_face = None;
                 continue;
             }
             // On walkable ground the character never slips down the slope unless its
@@ -1609,15 +1610,18 @@ impl World {
                     remaining -= uphill * (rising - (rising - push).min(0.0));
                 }
             }
-            // Between two static faces too steep to stand on (mmorpg#1526): the slide along this
-            // one runs back into the last, whose slide ran into this one, so bouncing between
-            // them wears the motion down to nothing within `max_slides` although the crease
-            // they meet in is free. The slide follows that crease line instead, keeping its
-            // offset to both, and as on either face never rises along it unless the intent does.
-            // Faces within `CREASE_SIN` of one another (coplanar triangles) are one face.
+            // Between two static faces at least one of which is too steep to stand on: two steep
+            // faces in a V (mmorpg#1526), or the ground and an overhang a character presses in
+            // under (mmorpg#1660). The slide along this one runs back into the last, whose slide
+            // ran into this one, so bouncing between them wears the motion down to nothing
+            // within `max_slides` although the crease they meet in is free. The slide follows
+            // that crease line instead, keeping its offset to both, and as on either face never
+            // rises along it unless the intent does. Faces within `CREASE_SIN` of one another
+            // (coplanar triangles) are one face.
             let face =
-                (!planar && !walkable && !self.characters.contains(hit.body)).then_some(normal);
-            if let (Some(last), Some(face)) = (steep, face)
+                (!planar && !self.characters.contains(hit.body)).then_some((normal, !walkable));
+            if let (Some((last, last_steep)), Some((face, face_steep))) = (last_face, face)
+                && (last_steep || face_steep)
                 && remaining.dot(last) < -remaining.length() * CREASE_SIN
                 && let line = last.cross(face)
                 && line.length() > CREASE_SIN
@@ -1632,7 +1636,7 @@ impl World {
                 // The next cast leans off both faces, not into the last one.
                 leaving = last + face;
             }
-            steep = face;
+            last_face = face;
             if let Some(other) = self.characters.get(hit.body) {
                 let mut rest = rest;
                 let away = V(-normal.0, 0.0, -normal.2);
