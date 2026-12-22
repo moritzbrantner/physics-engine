@@ -438,6 +438,7 @@ impl World {
         let warm_start = self.scene.warm_start;
         if !self.cache.is_empty() || !self.parked.is_empty() {
             self.sort_storage();
+            let stopped = self.contact_changes.len();
             let (cache, parked, bodies, changes) = (
                 &mut self.cache,
                 &mut self.parked,
@@ -481,7 +482,8 @@ impl World {
             };
             cache.retain(|key, points| discard(key, points));
             parked.retain(|key, points| discard(key, points));
-            if !roots.is_empty() {
+            // Pairs within the batch leave no root, but the graph still holds their edges.
+            if self.contact_changes.len() != stopped {
                 self.bookkeeping.graph.dirty = true;
             }
             self.removed_contacts = self.contact_changes.len();
