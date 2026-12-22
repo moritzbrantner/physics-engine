@@ -3,8 +3,8 @@
 use physics_engine::{
     BodyId,
     approximate::{
-        Body, CharacterMove, CharacterMoveResult, CharacterSettings, Config, Embedded, Shape,
-        Vector as V, World,
+        Autostep, Body, CharacterMove, CharacterMoveResult, CharacterSettings, Config, Embedded,
+        Shape, Vector as V, World,
     },
 };
 
@@ -565,6 +565,43 @@ fn a_mover_within_both_ceilings_pushes_straight_ahead() {
         assert!((pb.0 - pa.0 - gap).abs() < 1e-4, "{pa:?} {pb:?}");
         assert!(pa.2 == 0.0 && pb.2 == 0.0, "no sidestep: {pa:?} {pb:?}");
     }
+}
+
+/// Following a pushed character ends at whatever else the slide's cast met, also when a step-up
+/// was tried in between: here a wall 4 mm ahead of the pusher, beside the pushed character.
+#[test]
+fn a_stepping_pusher_follows_only_up_to_the_wall_beside_the_pushed_character() {
+    let mut w = world();
+    let y = FOOT + OFFSET;
+    let gap = 2.0 * RADIUS + OFFSET;
+    let face = 80.0 + RADIUS + OFFSET + 0.004;
+    w.add_body(Body::keyed(
+        4,
+        Shape::Box(V(0.5, 3.0, 0.5)),
+        V(face + 0.5, 3.0, -0.51),
+        0.0,
+    ))
+    .unwrap();
+    let a = pusher(&mut w, 10, V(80.0, y, 0.0), Some(0.1));
+    let aside = (gap * gap - 0.3 * 0.3).sqrt();
+    let b = pusher(&mut w, 11, V(80.0 + aside, y, 0.3), Some(0.1));
+    let mut out = Vec::new();
+    w.move_characters(
+        &[CharacterMove {
+            body: a,
+            desired: V(0.05, 0.0, 0.0),
+            exclude: None,
+            autostep: Some(Autostep {
+                max_height: 0.3,
+                min_width: 0.2,
+            }),
+        }],
+        &mut out,
+    )
+    .unwrap();
+    assert!(position(&w, b).0 > 80.0 + aside + 0.01, "pushed: {out:?}");
+    let pa = position(&w, a);
+    assert!(pa.0 + RADIUS <= face, "inside the wall: {pa:?} {face}");
 }
 
 #[test]
