@@ -404,18 +404,17 @@ impl World {
         };
         // The bounds a body must meet to be hit at all.
         let reach = || {
-            let m = self.query_tree.magnitude;
+            // Only this query's rounding: a leaf already keeps room for its own
+            // (`tree::aabb`).
             let magnitude = pose
                 .position
                 .abs()
                 .max_component()
-                .max(m)
                 .max(displacement.abs().max_component());
-            // Every target radius is at most twice the leaf coordinate bound.
-            let radii = pose.shape.radius() + 2.0 * m;
-            let pad = 8.0 * Real::EPSILON * (1.0 + magnitude + radii)
+            let radius = pose.shape.radius();
+            let pad = 8.0 * Real::EPSILON * (1.0 + magnitude + radius)
                 + if cast.is_some() {
-                    1e-9 * (1.0 + radii)
+                    1e-9 * (1.0 + radius)
                 } else {
                     0.0
                 };

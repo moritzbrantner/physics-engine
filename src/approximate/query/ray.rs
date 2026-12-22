@@ -126,7 +126,7 @@ impl World {
         }
     }
 
-    fn ray_query(
+    pub(super) fn ray_query(
         &self,
         cast: RayCast,
         filter: QueryFilter,
@@ -410,8 +410,8 @@ impl World {
         };
         if prune && self.query_tree.current(self.bookkeeping.generation) {
             let tree = &self.query_tree;
-            // Covers every per-target pad above: leaf coordinates are bounded by `magnitude`.
-            let pad = 64.0 * Real::EPSILON * (1.0 + ray_magnitude.max(2.0 * tree.magnitude));
+            // Only the ray's rounding: a leaf already keeps room for its own (`tree::aabb`).
+            let pad = 64.0 * Real::EPSILON * (1.0 + ray_magnitude);
             let mut failure = None;
             let nodes = tree.visit_segment(
                 [cast.origin.0, cast.origin.1, cast.origin.2],

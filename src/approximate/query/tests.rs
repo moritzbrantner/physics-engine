@@ -222,3 +222,91 @@ fn paired_query_workload_evidence() {
         }
     }
 }
+
+/// Queries touching a body only to rounding, near and far from the origin beside a body farther
+/// still: each leaf's own room and the query's own padding together never drop a hit (#646).
+#[test]
+fn grazing_queries_match_exhaustive_ones_far_from_the_origin() {
+    let mut seed = 0x646;
+    let (mut pruned, mut exhaustive) = (Vec::new(), Vec::new());
+    let mut hits = 0;
+    for centre in [0.0, 700.0, 2e4, 6e5, 1e7] {
+        let mut world = World::new(super::super::Config {
+            gravity: V::ZERO,
+            ..Default::default()
+        })
+        .unwrap();
+        for id in 0..48 {
+            let at = V(
+                centre + coordinate(&mut seed),
+                coordinate(&mut seed),
+                coordinate(&mut seed) - centre,
+            );
+            let mut body = Body::fixture(id, shape(id), at, f32::from(id % 3 == 0 && id % 4 != 3));
+            let angle = coordinate(&mut seed) * 0.1;
+            body.orientation =
+                Quaternion(0.0, libm::sinf(angle / 2.0), 0.0, libm::cosf(angle / 2.0));
+            world.add_body(body).unwrap();
+        }
+        world
+            .add_body(Body::fixture(
+                99,
+                Shape::Sphere(1.0),
+                V(0.0, -1e8, 0.0),
+                1.0,
+            ))
+            .unwrap();
+        for index in 0..480 {
+            let target = world.body(world.body_id(index % 48).unwrap()).unwrap();
+            // A sphere resting against the target along one axis, off by a few ulps either way,
+            // and one sweeping past it in that same place.
+            let (axis, extent) = match (target.shape, index / 48 % 3) {
+                (Shape::Sphere(r), axis) => (axis, r),
+                (Shape::Capsule { radius, .. }, axis @ (0 | 2)) => (axis, radius),
+                (
+                    Shape::Capsule {
+                        half_segment,
+                        radius,
+                    },
+                    _,
+                ) => (1, half_segment + radius),
+                (Shape::Box(half) | Shape::Wedge(half), _) => (1, half.1),
+                _ => unreachable!(),
+            };
+            let unit = [V(1.0, 0.0, 0.0), V(0.0, 1.0, 0.0), V(0.0, 0.0, 1.0)];
+            let (radius, ulps) = (0.4, (next(&mut seed) >> 40) % 9);
+            let nudge = (ulps as Real - 4.0) * 0.5 * Real::EPSILON * (1.0 + centre);
+            let at = target.position + unit[axis as usize] * (extent + radius + nudge);
+            let pose = QueryPose::new(Shape::Sphere(radius), at);
+            let tangent = unit[(axis as usize + 1) % 3] * 4.0;
+            let from = QueryPose::new(Shape::Sphere(radius), at - tangent);
+            for (pose, cast) in [
+                (pose, None),
+                (from, Some(ShapeCast::new(from, tangent * 2.0))),
+            ] {
+                let ask = (QueryFilter::default(), Asker::Public);
+                world
+                    .shape_query(pose, cast, ask, &mut pruned, Among::Tree)
+                    .unwrap();
+                world
+                    .shape_query(pose, cast, ask, &mut exhaustive, Among::Every)
+                    .unwrap();
+                assert_eq!(pruned, exhaustive, "{centre}: query {index}, cast {cast:?}");
+                hits += pruned.len();
+            }
+            // A ray skimming the target's surface at that place.
+            let skim = at - unit[axis as usize] * radius - tangent;
+            let ray = RayCast::new(skim, tangent * 2.0);
+            let (mut near, mut all) = (Vec::new(), Vec::new());
+            world
+                .cast_ray(ray, QueryFilter::default(), &mut near)
+                .unwrap();
+            world
+                .ray_query(ray, QueryFilter::default(), &mut all, false)
+                .unwrap();
+            assert_eq!(near, all, "{centre}: ray {index}");
+            hits += near.len();
+        }
+    }
+    assert!(hits > 500, "{hits} hits");
+}
