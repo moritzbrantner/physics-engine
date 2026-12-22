@@ -83,7 +83,7 @@ fn conservative_bounds_match_exhaustive_current_geometry_for_seeded_rotated_shap
                     cast,
                     (filter, Asker::Public),
                     &mut exhaustive,
-                    Among::Every,
+                    Among::Every(&[]),
                 );
                 assert_eq!(
                     fast.as_ref().err().map(|error| error.reason),
@@ -185,7 +185,7 @@ fn paired_query_workload_evidence() {
                     cast,
                     (QueryFilter::default(), Asker::Public),
                     &mut reference,
-                    Among::Every,
+                    Among::Every(&[]),
                 )
                 .unwrap();
             assert_eq!(hits, reference);
@@ -201,7 +201,11 @@ fn paired_query_workload_evidence() {
                                 cast,
                                 (QueryFilter::default(), Asker::Public),
                                 out,
-                                if prune { Among::Tree } else { Among::Every },
+                                if prune {
+                                    Among::Tree
+                                } else {
+                                    Among::Every(&[])
+                                },
                             )
                             .unwrap();
                         assert_eq!(last.output_capacity_growths, 0);
@@ -289,7 +293,7 @@ fn grazing_queries_match_exhaustive_ones_far_from_the_origin() {
                     .shape_query(pose, cast, ask, &mut pruned, Among::Tree)
                     .unwrap();
                 world
-                    .shape_query(pose, cast, ask, &mut exhaustive, Among::Every)
+                    .shape_query(pose, cast, ask, &mut exhaustive, Among::Every(&[]))
                     .unwrap();
                 assert_eq!(pruned, exhaustive, "{centre}: query {index}, cast {cast:?}");
                 hits += pruned.len();

@@ -1112,6 +1112,21 @@ fn neighbours_in_reach(w: &World, moves: &[CharacterMove]) -> u64 {
 
 #[test]
 fn crowded_batches_scale_with_movers_times_neighbours() {
+    crowded_batches("move-characters-crowd", World::move_characters);
+}
+
+/// Finding the moves side by side, and again where they meet, stays within the same bounds.
+#[test]
+fn crowded_parallel_batches_scale_with_movers_times_neighbours() {
+    crowded_batches(
+        "move-characters-parallel-crowd",
+        World::move_characters_parallel,
+    );
+}
+
+type Batch = fn(&mut World, &[CharacterMove], &mut Vec<CharacterMoveResult>) -> Result<(), Error>;
+
+fn crowded_batches(operation: &str, run: Batch) {
     let mut samples = Vec::new();
     let mut out: Vec<CharacterMoveResult> = Vec::new();
     // Movers at density 4, then densities at 32 movers, then MMORPG's crowd: 139 movers with
@@ -1133,7 +1148,7 @@ fn crowded_batches_scale_with_movers_times_neighbours() {
                 autostep: None,
             })
             .collect();
-        w.move_characters(&[], &mut out).unwrap();
+        run(&mut w, &[], &mut out).unwrap();
         let near = neighbours_in_reach(&w, &moves);
         if density <= 16 && m % density == 0 {
             assert_eq!(
@@ -1142,7 +1157,7 @@ fn crowded_batches_scale_with_movers_times_neighbours() {
                 "lattice neighbours at {m}/{density}"
             );
         }
-        let (n, e, f) = counted(|| w.move_characters(&moves, &mut out).unwrap());
+        let (n, e, f) = counted(|| run(&mut w, &moves, &mut out).unwrap());
         samples.push((
             vec![("characters", m), ("density", density)],
             vec![
@@ -1154,7 +1169,7 @@ fn crowded_batches_scale_with_movers_times_neighbours() {
         ));
     }
     judge(
-        "move-characters-crowd",
+        operation,
         &samples,
         &[("exact-tests", "characters", "linear"), NO_FULL_SCAN],
     );

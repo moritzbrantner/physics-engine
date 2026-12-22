@@ -24,6 +24,8 @@ spatial-kernels = { git = "https://github.com/moritzbrantner/rust-kernels", bran
 # Transcendental functions as the same Rust code on every target (#576); see clippy.toml.
 libm = "0.2.16"
 sha2 = { version = "0.11.0", default-features = false, optional = true }
+# Runs `World::move_characters_parallel` on several threads.
+rayon = { version = "1.12", optional = true }
 
 [dev-dependencies]
 serde_json = "=1.0.157"
@@ -32,6 +34,9 @@ serde_json = "=1.0.157"
 default = []
 # Opt-in versioned physical checkpoints for debugging and logging.
 checkpoints = ["dep:sha2"]
+# Finds the moves of `World::move_characters_parallel` on the current rayon thread pool. The
+# result is the same without it (and on wasm32, which should leave it off).
+parallel = ["dep:rayon"]
 # Opt-in deterministic work counters for complexity contracts and diagnostics.
 # Disabled in ordinary builds and the Rapier speed gate.
 work-counters = []
@@ -67,6 +72,10 @@ required-features = ["checkpoints"]
 [[test]]
 name = "floating_ccd_remaining_time"
 required-features = ["checkpoints"]
+
+[[example]]
+name = "character_batch"
+required-features = ["parallel"]
 
 [[example]]
 name = "checkpoint_zone"

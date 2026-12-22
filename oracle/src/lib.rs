@@ -211,6 +211,7 @@ pub fn all() -> Vec<Scenario> {
         scenarios::arpg_planar::scenario(),
         scenarios::crowd::scenario(),
         scenarios::crowd_fight::scenario(),
+        scenarios::crowd_fight::parallel(),
         scenarios::push::scenario(),
         scenarios::slopes::scenario(),
         scenarios::crease::scenario(),
