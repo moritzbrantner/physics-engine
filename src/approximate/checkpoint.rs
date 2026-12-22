@@ -15,7 +15,7 @@ use crate::CollisionLayers3d;
 const MAGIC: &[u8; 8] = b"PEFLT32\0";
 const FORMAT: u32 = 14;
 // Bump when continuation semantics change, even if the byte layout does not.
-const ALGORITHM: u32 = 20;
+const ALGORITHM: u32 = 21;
 const DIGEST_BYTES: usize = 32;
 const REAL_BYTES: usize = size_of::<Real>();
 // Fixed fields: id 8, key tag 1, key or serial 8, shape tag 1, flags 2, additional solver

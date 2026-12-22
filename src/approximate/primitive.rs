@@ -395,6 +395,23 @@ fn sweep_failure(error: PrimitiveSweepError3) -> SweepFailure {
     }
 }
 
+/// The position of `s` and its displacement over `dt`, both relative to `target`, in the target's
+/// frame. Widened coordinates subtract exactly.
+pub(super) fn relative_motion(s: &Body, target: &Body, dt: Real) -> ([f64; 3], [f64; 3]) {
+    let axes = kernel_axes(target.orientation);
+    let local = |v: [f64; 3]| {
+        std::array::from_fn(|i| axes[i][0] * v[0] + axes[i][1] * v[1] + axes[i][2] * v[2])
+    };
+    let difference = |a: V, b: V| {
+        let (a, b) = (to_array(a), to_array(b));
+        std::array::from_fn(|k| a[k] - b[k])
+    };
+    (
+        local(difference(s.position, target.position)),
+        local(difference(s.velocity, target.velocity).map(|x| x * widen(dt))),
+    )
+}
+
 pub(super) fn snapshot_ray(
     target: &Body,
     origin: V,
