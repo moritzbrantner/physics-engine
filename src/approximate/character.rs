@@ -1605,6 +1605,21 @@ impl World {
             pose.position += direction * travel;
             translation += direction * travel;
             let rest = remaining - direction * travel;
+            // Room past a character this one may push, from the hits the cast already found: the
+            // step-up test below overwrites them.
+            let room = if push_budget > 0.0 && self.characters.contains(hit.body) {
+                hits.iter()
+                    .filter(|h| h.body != hit.body)
+                    .filter(|h| {
+                        let n = flat(h.normal);
+                        n != V::ZERO && direction.dot(n) < 0.0
+                    })
+                    .map(|h| h.fraction * length)
+                    .fold(Real::INFINITY, Real::min)
+                    - travel
+            } else {
+                0.0
+            };
             // A low ledge in the way of a stepping move is stepped onto instead of slid along,
             // as Rapier's autostep does on a wall.
             if let Some(step) = autostep
@@ -1698,17 +1713,6 @@ impl World {
                         .min(ceiling);
                     if wanted > s.offset * 1e-2 {
                         pushing = true;
-                        // Room past the pushed character, from the hits this cast already found.
-                        let room = hits
-                            .iter()
-                            .filter(|h| h.body != hit.body)
-                            .filter(|h| {
-                                let n = flat(h.normal);
-                                n != V::ZERO && direction.dot(n) < 0.0
-                            })
-                            .map(|h| h.fraction * length)
-                            .fold(Real::INFINITY, Real::min)
-                            - travel;
                         let pushed =
                             self.push_character(hit.body, id, away * wanted, other.settings, hits)?;
                         push_budget -= pushed;
