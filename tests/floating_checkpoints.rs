@@ -417,7 +417,8 @@ fn damaged_truncated_unknown_and_incompatible_bytes_reject_without_touching_a_wo
         (8, 4u32, CheckpointError::UnsupportedFormat(4)),
         (8, 3u32, CheckpointError::UnsupportedFormat(3)),
         (8, 2u32, CheckpointError::UnsupportedFormat(2)),
-        (12, 21u32, CheckpointError::UnsupportedAlgorithm(21)),
+        (12, 22u32, CheckpointError::UnsupportedAlgorithm(22)),
+        (12, 20u32, CheckpointError::UnsupportedAlgorithm(20)),
         (12, 19u32, CheckpointError::UnsupportedAlgorithm(19)),
         (12, 18u32, CheckpointError::UnsupportedAlgorithm(18)),
         (12, 17u32, CheckpointError::UnsupportedAlgorithm(17)),
@@ -640,7 +641,7 @@ fn diagnostic_soft_policy_is_rejected_by_the_ordinary_build() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn format_fourteen_algorithm_twenty_f32_empty_world_wire_fixture_is_stable() {
+fn format_fourteen_algorithm_twenty_one_f32_empty_world_wire_fixture_is_stable() {
     let world = World::new(Config {
         gravity: V::ZERO,
         // The storage mode is part of the encoded configuration.
@@ -656,7 +657,7 @@ fn format_fourteen_algorithm_twenty_f32_empty_world_wire_fixture_is_stable() {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>(),
-        "213670223a98109c8e5e59914913a813afec00e12685f73acb0837fe2dbc6de8"
+        "24733b2b2f35fa0a4b7233eaea4cef18cf34d339d648bf8497ccaa4c579a81e7"
     );
 }
 
