@@ -171,3 +171,34 @@ fn an_invalid_batch_changes_nothing() {
     assert_same(&w, &snapshot);
     assert_eq!(w.body_count(), snapshot.body_count());
 }
+
+/// Two bodies in contact only with each other leave together: their edge must leave the island
+/// graph too, or a body that takes one of their storage positions inherits it.
+#[test]
+fn a_body_added_after_a_touching_pair_left_has_no_neighbours() {
+    for storage in [BodyStorage::Ordered, BodyStorage::Indexed] {
+        let mut w = World::new(Config {
+            gravity: V::ZERO,
+            substeps: 1,
+            body_storage: storage,
+            ..Config::default()
+        })
+        .unwrap();
+        let ball = |x: f32, y: f32| Body::new(Shape::Sphere(0.5), V(x, y, 0.0), 1.0);
+        // A sleeper elsewhere, so an input to an awake body looks for an island to wake.
+        let far = w.add_body(ball(50.0, 0.0)).unwrap();
+        w.set_sleeping(far, true).unwrap();
+        let a = w.add_body(ball(0.0, 0.0)).unwrap();
+        let mut b = ball(0.99, 0.0);
+        b.velocity = V(-0.1, 0.0, 0.0);
+        let b = w.add_body(b).unwrap();
+        w.step(DT).unwrap();
+        // Builds the graph with the pair's edge.
+        w.set_velocity(a, V(0.1, 0.0, 0.0)).unwrap();
+        w.remove_bodies(&[a, b]).unwrap();
+        let c = w.add_body(ball(0.0, 9.0)).unwrap();
+        w.set_velocity(c, V(0.0, 1.0, 0.0)).unwrap();
+        w.step(DT).unwrap();
+        assert!(w.is_sleeping(far));
+    }
+}

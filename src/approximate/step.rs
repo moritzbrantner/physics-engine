@@ -1263,6 +1263,8 @@ impl World {
             let id = self.bookkeeping.retired[n];
             if let Some(i) = self.index_of_order(id) {
                 let b = self.bodies.remove(i);
+                // Still settled: later substeps' wakes search storage by body order.
+                self.sorted_len = self.bodies.len();
                 self.static_changed(&b);
                 let handle = b.id;
                 self.bookkeeping.activity.count -= usize::from(b.awake_dynamic());

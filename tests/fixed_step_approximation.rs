@@ -260,3 +260,37 @@ fn capsule_off_center_impulse_uses_capsule_inertia_without_quantization() {
     assert!(body.angular_velocity.2 < 0.0);
     assert_ne!(body.orientation, Quaternion::IDENTITY);
 }
+
+/// A retirement early in a step keeps storage in body order, which a wake in a later substep
+/// relies on (it is debug-asserted).
+#[test]
+fn a_retirement_and_a_later_wake_share_one_step() {
+    let mut seen = 0;
+    for k in 0..40 {
+        let mut w = World::new(Config {
+            gravity: V::ZERO,
+            ..Config::default()
+        })
+        .unwrap();
+        let mut shot = Body::new(Shape::Sphere(0.1), V(-0.65, 0.0, 0.0), 1.0);
+        shot.velocity = V(20.0, 0.0, 0.0);
+        shot.retire_on_impact = true;
+        shot.ccd = true;
+        w.add_body(shot).unwrap();
+        w.add_body(Body::new(Shape::Box(V(0.5, 0.5, 0.5)), V::ZERO, 0.0))
+            .unwrap();
+        let sleeper = w
+            .add_body(Body::new(Shape::Sphere(0.5), V(0.0, 20.0, 0.0), 1.0))
+            .unwrap();
+        w.set_sleeping(sleeper, true).unwrap();
+        // Reaches the sleeper in a different substep for each start.
+        let at = V(0.0, 18.99 - 0.01 * k as f32, 0.0);
+        let mut mover = Body::new(Shape::Sphere(0.5), at, 1.0);
+        mover.velocity = V(0.0, 10.0, 0.0);
+        mover.ccd = true;
+        w.add_body(mover).unwrap();
+        let report = w.step(1.0 / 60.0).unwrap();
+        seen += u32::from(report.retired.len() == 1 && report.woken_bodies == 1);
+    }
+    assert!(seen > 0);
+}

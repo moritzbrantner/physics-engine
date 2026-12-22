@@ -241,6 +241,7 @@ impl Journal {
             world.bodies.insert(index, body);
             first_restored = first_restored.min(index);
         }
+        world.sorted_len = world.bodies.len();
         world.shift_slots(first_restored);
         for (id, motion) in self.motion.drain(..) {
             let index = world
