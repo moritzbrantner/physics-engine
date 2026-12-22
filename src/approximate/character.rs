@@ -972,9 +972,9 @@ impl World {
     ) -> Option<Real> {
         let (lo, hi) = seen?;
         // A query takes the bodies whose bounds meet its own within a rounding allowance of 8
-        // ulps of the coordinates and radii involved (`World::shape_query`).
+        // ulps of its own coordinates and radius; their bounds hold the room for theirs.
         let magnitude = lo.abs().max_component().max(hi.abs().max_component());
-        let pad = 32.0 * Real::EPSILON * (1.0 + 3.0 * (self.query_tree.magnitude + magnitude));
+        let pad = 32.0 * Real::EPSILON * (1.0 + 3.0 * magnitude);
         let seen = (lo - V(pad, pad, pad), hi + V(pad, pad, pad));
         let body = &self.bodies[self.index(id).ok()?];
         let Shape::Capsule {

@@ -284,13 +284,14 @@ impl World {
         {
             return (0..self.bodies.len()).collect();
         }
-        let magnitude = self
-            .query_tree
-            .magnitude
-            .max(probe.position.abs().max_component())
+        let magnitude = probe
+            .position
+            .abs()
+            .max_component()
             .max(travel.abs().max_component())
             + probe.shape.radius();
-        // Bounding-tree coordinates and swept endpoint additions can round independently.
+        // Swept endpoint additions can round independently of the leaves, whose bounds keep
+        // room for their own coordinates.
         // Err wide: pruning is not allowed to turn a narrow-phase failure into a missed hit.
         let pad = 128.0 * Real::EPSILON * (1.0 + magnitude) + self.scene.contact_slop;
         let query = spatial_kernels::Aabb {

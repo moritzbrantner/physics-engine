@@ -100,8 +100,6 @@ pub(in crate::approximate) struct QueryTree {
     places: Vec<Place>,
     /// Layout generation the trees match; `None` before the first sync.
     generation: Option<u64>,
-    /// Upper bound of every leaf coordinate's magnitude, for conservative padding.
-    pub magnitude: Real,
 }
 
 impl Clone for QueryTree {
@@ -121,7 +119,6 @@ impl Clone for QueryTree {
             stale: self.stale,
             places: self.places.clone(),
             generation: self.generation,
-            magnitude: self.magnitude,
         }
     }
 }
@@ -143,7 +140,6 @@ impl QueryTree {
             stale: 0,
             places: Vec::new(),
             generation: Some(0),
-            magnitude: 0.0,
         }
     }
 }
@@ -152,6 +148,9 @@ fn is_static(b: &Body) -> bool {
     b.mass == 0.0 && !b.external
 }
 
+/// The leaf box of `bounds`. A body's bounds already keep 64 ulps of its own coordinates and
+/// extents around its geometry (`contact::bounds`), so a lookup pads only for the rounding of
+/// its own coordinates, and a body far away costs lookups elsewhere nothing (#646).
 fn aabb((min, max): (V, V)) -> Aabb {
     Aabb {
         min: [min.0, min.1, min.2],
@@ -159,23 +158,17 @@ fn aabb((min, max): (V, V)) -> Aabb {
     }
 }
 
+fn leaf(body: &Body) -> Leaf {
+    Leaf {
+        id: body.id.slot(),
+        aabb: aabb(body.cached_bounds),
+    }
+}
+
 impl QueryTree {
     pub fn current(&self, generation: u64) -> bool {
         self.generation == Some(generation)
     }
-
-    fn leaf(&mut self, body: &Body) -> Leaf {
-        let (min, max) = body.cached_bounds;
-        self.magnitude = self
-            .magnitude
-            .max(min.abs().max_component())
-            .max(max.abs().max_component());
-        Leaf {
-            id: body.id.slot(),
-            aabb: aabb(body.cached_bounds),
-        }
-    }
-
     fn place(&self, slot: u32) -> Place {
         self.places
             .get(slot as usize)
@@ -318,7 +311,7 @@ impl QueryTree {
 
     /// `body` was just added.
     pub fn inserted(&mut self, body: &Body, generation: u64) {
-        let leaf = self.leaf(body);
+        let leaf = leaf(body);
         if !is_static(body) {
             self.set_place(leaf.id, Place::Moving);
             self.moving.insert(leaf);
@@ -381,7 +374,7 @@ impl QueryTree {
         if self.current(generation) {
             for body in live {
                 if !is_static(body) {
-                    let leaf = self.leaf(body);
+                    let leaf = leaf(body);
                     self.refit(leaf, None);
                 }
             }
@@ -389,7 +382,7 @@ impl QueryTree {
         }
         *self = Self::with_margin(self.moving.tree.fat_margin());
         for body in live {
-            let leaf = self.leaf(body);
+            let leaf = leaf(body);
             if is_static(body) {
                 let index = self.fixed_leaves.len() as u32;
                 self.fixed_leaves.push(leaf);
@@ -425,7 +418,7 @@ impl QueryTree {
         for q in 0..count {
             let body = &bodies[moved.map_or(q, |m| m[q])];
             if body.id != BodyId::NONE && !is_static(body) {
-                let leaf = self.leaf(body);
+                let leaf = leaf(body);
                 let d = body.velocity * ahead;
                 self.refit(leaf, Some([d.0, d.1, d.2]));
             }
@@ -436,10 +429,6 @@ impl QueryTree {
     /// until [`Self::sync_step`] or a move returns it to the body's bounds. A leaf that must be
     /// reinserted is fattened along the velocity over `dt` as there.
     pub fn swept(&mut self, body: &Body, (lo, hi): (V, V), dt: Real) {
-        self.magnitude = self
-            .magnitude
-            .max(lo.abs().max_component())
-            .max(hi.abs().max_component());
         let leaf = Leaf {
             id: body.id.slot(),
             aabb: aabb((lo, hi)),
@@ -450,7 +439,7 @@ impl QueryTree {
 
     /// `body` moved: refit its leaf.
     pub fn moved(&mut self, body: &Body) {
-        let leaf = self.leaf(body);
+        let leaf = leaf(body);
         self.refit(leaf, None);
     }
 

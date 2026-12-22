@@ -385,6 +385,65 @@ fn shape_queries_are_log_n_plus_k() {
     judge("cast-shape", &sweep, &bounds);
 }
 
+/// A body far away, alive or removed, leaves queries elsewhere their work (#646): each lookup
+/// pads for its own coordinates and each leaf for its own.
+#[test]
+fn a_body_far_away_costs_queries_elsewhere_nothing() {
+    let mut w = town(12);
+    let mover = {
+        let settings = w.character_settings();
+        let at = cell(5, 5) + V(SPACING * 0.5, 0.0, SPACING * 0.5);
+        let mut body = Body::keyed(1_000_000, Shape::capsule(0.2, 0.1), at, 1.0);
+        body.external = true;
+        let id = w.add_body(body).unwrap();
+        w.add_character(id, settings).unwrap();
+        id
+    };
+    let mut hits: Vec<QueryHit> = Vec::new();
+    let mut out: Vec<CharacterMoveResult> = Vec::new();
+    let mut work = |w: &mut World| {
+        let ray = RayCast::new(cell(3, 3) + V(1.0, 2.0, 1.0), V(0.0, -4.0, 0.0));
+        let pose = QueryPose::new(Shape::Sphere(0.3), cell(9, 4) + V(1.0, 0.0, 1.0));
+        let step = CharacterMove {
+            body: mover,
+            desired: V(0.05, 0.0, 0.0),
+            exclude: None,
+            autostep: None,
+        };
+        let first = |c: (u64, u64, u64)| (c.0 + work::get(Counter::BoundTests), c.1);
+        [
+            first(counted(|| {
+                w.cast_ray_first(ray, QueryFilter::default()).unwrap();
+            })),
+            first(counted(|| {
+                w.overlap_shape(pose, QueryFilter::default(), &mut hits)
+                    .unwrap();
+            })),
+            first(counted(|| w.move_characters(&[step], &mut out).unwrap())),
+        ]
+    };
+    let before = work(&mut w);
+    for depth in [1e5, 1e7, 1e9] {
+        let far = w
+            .add_body(Body::new(Shape::Sphere(0.5), V(0.0, -depth, 0.0), 1.0))
+            .unwrap();
+        for (now, before) in work(&mut w).iter().zip(&before) {
+            // The moving tree has one leaf more to pass: two nodes a descent.
+            assert!(
+                now.0 <= before.0 + 8 && now.1 == before.1,
+                "beside a body at -{depth}: {now:?}, without it {before:?}"
+            );
+        }
+        w.remove_body(far).unwrap();
+        for (now, before) in work(&mut w).iter().zip(&before) {
+            assert!(
+                now.0 <= before.0 + 2 && now.1 == before.1,
+                "after a body at -{depth}: {now:?}, without it {before:?}"
+            );
+        }
+    }
+}
+
 /// The relayouts after which [`queries_after_a_relayout_use_the_tree`] queries: a checkpoint
 /// restore, a step whose transaction rolled back, and a step that retired a body.
 const RELAYOUTS: [u64; 3] = [1, 2, 3];

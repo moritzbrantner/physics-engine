@@ -189,10 +189,7 @@ impl World {
         } else if self.query_tree.current(self.bookkeeping.generation) {
             let tree = &self.query_tree;
             let (lo, hi) = body.cached_bounds;
-            let reach = tree
-                .magnitude
-                .max(lo.abs().max_component())
-                .max(hi.abs().max_component());
+            let reach = lo.abs().max_component().max(hi.abs().max_component());
             let pad = margin + 64.0 * Real::EPSILON * (1.0 + reach);
             tree.visit_moving_aabb(
                 spatial_kernels::Aabb {
