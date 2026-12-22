@@ -71,9 +71,20 @@ fn conservative_bounds_match_exhaustive_current_geometry_for_seeded_rotated_shap
                     ),
                 )),
             ] {
-                let fast = world.shape_query(pose, cast, filter, Asker::Public, &mut pruned, true);
-                let reference =
-                    world.shape_query(pose, cast, filter, Asker::Public, &mut exhaustive, false);
+                let fast = world.shape_query(
+                    pose,
+                    cast,
+                    (filter, Asker::Public),
+                    &mut pruned,
+                    Among::Tree,
+                );
+                let reference = world.shape_query(
+                    pose,
+                    cast,
+                    (filter, Asker::Public),
+                    &mut exhaustive,
+                    Among::Every,
+                );
                 assert_eq!(
                     fast.as_ref().err().map(|error| error.reason),
                     reference.as_ref().err().map(|error| error.reason)
@@ -163,20 +174,18 @@ fn paired_query_workload_evidence() {
                 .shape_query(
                     pose,
                     cast,
-                    QueryFilter::default(),
-                    Asker::Public,
+                    (QueryFilter::default(), Asker::Public),
                     &mut hits,
-                    true,
+                    Among::Tree,
                 )
                 .unwrap();
             world
                 .shape_query(
                     pose,
                     cast,
-                    QueryFilter::default(),
-                    Asker::Public,
+                    (QueryFilter::default(), Asker::Public),
                     &mut reference,
-                    false,
+                    Among::Every,
                 )
                 .unwrap();
             assert_eq!(hits, reference);
@@ -190,10 +199,9 @@ fn paired_query_workload_evidence() {
                             .shape_query(
                                 pose,
                                 cast,
-                                QueryFilter::default(),
-                                Asker::Public,
+                                (QueryFilter::default(), Asker::Public),
                                 out,
-                                prune,
+                                if prune { Among::Tree } else { Among::Every },
                             )
                             .unwrap();
                         assert_eq!(last.output_capacity_growths, 0);

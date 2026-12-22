@@ -7,6 +7,7 @@
 //! desired motion never moves it. Penetration is resolved first and reported separately from
 //! the requested motion, unless the character's [`Embedded`] setting leaves it in place.
 
+use super::query::{Among, Asker, Nearby, Wants};
 use super::{
     Body, BodyId, Error, QueryFilter, QueryHit, QueryPose, Real, Shape, ShapeCast, Vector as V,
     World,
@@ -237,6 +238,8 @@ pub(super) struct Hits {
     seen: Option<(V, V)>,
     /// Whether any query was made since the last [`Hits::watch`].
     any: bool,
+    /// The bodies around the move under way.
+    nearby: Nearby,
 }
 
 impl core::ops::Deref for Hits {
@@ -545,6 +548,7 @@ impl World {
         bytes(&c.batch)
             + bytes(&c.separation)
             + bytes(&c.hits.list)
+            + c.hits.nearby.capacity_bytes()
             + bytes(&c.nearby)
             + bytes(&c.beside)
     }
@@ -804,6 +808,7 @@ impl World {
             };
         if travel > 0.0 {
             self.place_kinematic(id, pose.position + direction * travel)?;
+            hits.nearby.moved();
             if let Some(pushed) = self.characters.pushed(id) {
                 *pushed += direction * travel;
             }
@@ -1010,6 +1015,11 @@ impl World {
         })
     }
 
+    fn asker(&self, id: BodyId, wants: Wants) -> Asker {
+        let also = self.characters.exclude(id);
+        Asker::Character { also, wants }
+    }
+
     /// Earliest hit of `pose` swept by `displacement` that the motion runs into (touching
     /// surfaces it moves away from are ignored), excluding the character itself.
     fn blocking_hit(
@@ -1020,7 +1030,7 @@ impl World {
         hits: &mut Hits,
         admit: impl Fn(&Body) -> bool,
     ) -> Result<Option<QueryHit>, Error> {
-        self.cast_hits(id, pose, displacement, hits)?;
+        self.cast_hits(id, pose, displacement, hits, Wants::All)?;
         Ok(hits.iter().copied().find(|h| {
             (h.starts_overlapping || h.normal.dot(displacement) < 0.0)
                 && self.index(h.body).is_ok_and(|i| admit(&self.bodies[i]))
@@ -1041,7 +1051,7 @@ impl World {
         if let Shape::Capsule { radius, .. } = &mut pose.shape {
             *radius += offset;
         }
-        self.cast_hits(id, pose, displacement, hits)?;
+        self.cast_hits(id, pose, displacement, hits, Wants::Approach)?;
         // Sliding along a surface at the offset approaches it only by rounding; motion that
         // closes the gap by under a thousandth of the offset does not count as approaching.
         let tolerance = offset * 1e-3;
@@ -1058,6 +1068,7 @@ impl World {
                 pose,
                 displacement + normal * (offset * NORMAL_NUDGE),
                 hits,
+                Wants::Approach,
             )?;
         }
         Ok(hits
@@ -1066,25 +1077,49 @@ impl World {
             .find(|h| h.normal.dot(displacement) < -tolerance))
     }
 
+    /// The hits of `pose`, swept by `cast` when given, on every body but character `id` and its
+    /// move's exclusion.
+    fn ask(
+        &self,
+        id: BodyId,
+        pose: QueryPose,
+        cast: Option<ShapeCast>,
+        hits: &mut Hits,
+        wants: Wants,
+    ) -> Result<(), super::QueryFailureReason> {
+        hits.see(pose, cast.map_or(V::ZERO, |cast| cast.displacement));
+        let filter = QueryFilter {
+            exclude: Some(id),
+            ..QueryFilter::default()
+        };
+        let Hits { list, nearby, .. } = hits;
+        #[cfg(test)]
+        if still_tests::ASK_EVERY.with(core::cell::Cell::get) {
+            let ask = (filter, self.asker(id, Wants::All));
+            return match self.shape_query(pose, cast, ask, list, Among::Every) {
+                Ok(_) => Ok(()),
+                Err(failure) => Err(failure.reason),
+            };
+        }
+        let ask = (filter, self.asker(id, wants));
+        match self.shape_query(pose, cast, ask, list, Among::Nearby(nearby)) {
+            Ok(_) => Ok(()),
+            Err(failure) => Err(failure.reason),
+        }
+    }
+
     fn cast_hits(
         &self,
         id: BodyId,
         pose: QueryPose,
         displacement: V,
         hits: &mut Hits,
+        wants: Wants,
     ) -> Result<(), Error> {
         crate::work::add(crate::work::Counter::CharacterCasts, 1);
-        hits.see(pose, displacement);
-        let filter = QueryFilter {
-            exclude: Some(id),
-            ..QueryFilter::default()
-        };
         let cast = ShapeCast::new(pose, displacement);
-        let asker = super::query::Asker::Character {
-            also: self.characters.exclude(id),
-        };
-        self.shape_query(pose, Some(cast), filter, asker, hits, true)
-            .map_err(|failure| match failure.reason {
+        self.ask(id, pose, Some(cast), hits, wants)
+            .map_err(|reason| match reason {
                 super::QueryFailureReason::Search { body, reason } => {
                     Error::CollisionSearchFailed {
                         bodies: [id, body],
@@ -1092,8 +1127,7 @@ impl World {
                     }
                 }
                 super::QueryFailureReason::InvalidInput => Error::InvalidInput,
-            })?;
-        Ok(())
+            })
     }
 
     /// The hit of `pose` swept by `displacement` on the solid body `blocker` alone, when the
@@ -1121,11 +1155,9 @@ impl World {
             exclude: Some(id),
             ..QueryFilter::default()
         };
-        let asker = super::query::Asker::Character {
-            also: self.characters.exclude(id),
-        };
         let cast = ShapeCast::new(pose, displacement);
-        self.shape_query_one(cast, filter, asker, target, hits)
+        let ask = (filter, self.asker(id, Wants::All));
+        self.shape_query(pose, Some(cast), ask, hits, Among::One(target))
             .ok()?;
         hits.iter()
             .copied()
@@ -1229,7 +1261,7 @@ impl World {
         hits: &mut Hits,
     ) -> Result<Option<QueryHit>, Error> {
         let displacement = -V::Y * reach;
-        self.cast_hits(id, pose, displacement, hits)?;
+        self.cast_hits(id, pose, displacement, hits, Wants::Static)?;
         let cast = ShapeCast::new(pose, displacement);
         Ok(hits.iter().find_map(|h| {
             ((h.starts_overlapping || h.normal.dot(displacement) < 0.0)
@@ -1278,7 +1310,7 @@ impl World {
             half_segment,
             radius: radius + self.ground_prediction(s),
         };
-        self.character_overlap(id, probe, hits)?;
+        self.character_overlap(id, probe, hits, Wants::Static)?;
         Ok(hits.iter().any(|h| {
             h.normal.dot(V::Y) >= 1e-3
                 && self.index(h.body).is_ok_and(|i| is_static(&self.bodies[i]))
@@ -1286,19 +1318,16 @@ impl World {
     }
 
     /// Everything `pose` overlaps except character `id` and its move's exclusion.
-    fn character_overlap(&self, id: BodyId, pose: QueryPose, hits: &mut Hits) -> Result<(), Error> {
+    fn character_overlap(
+        &self,
+        id: BodyId,
+        pose: QueryPose,
+        hits: &mut Hits,
+        wants: Wants,
+    ) -> Result<(), Error> {
         crate::work::add(crate::work::Counter::CharacterOverlaps, 1);
-        hits.see(pose, V::ZERO);
-        let filter = QueryFilter {
-            exclude: Some(id),
-            ..QueryFilter::default()
-        };
-        let asker = super::query::Asker::Character {
-            also: self.characters.exclude(id),
-        };
-        self.shape_query(pose, None, filter, asker, hits, true)
-            .map_err(|_| Error::InvalidInput)?;
-        Ok(())
+        self.ask(id, pose, None, hits, wants)
+            .map_err(|_| Error::InvalidInput)
     }
 
     /// Distance below a character within which walkable ground counts as support: Rapier's
@@ -1350,6 +1379,24 @@ impl World {
         };
         let mut push_budget = s.max_push.unwrap_or(0.0);
 
+        // How far below it the character finds ground, once it has moved.
+        let predict = self.ground_prediction(s);
+        let reach = (predict / min_up).max(s.offset + s.snap_to_ground.unwrap_or(0.0)) + s.offset;
+        // Most moves stay within their requested displacement and a slide's turn aside from it.
+        // One without motion mostly asks a single question, so nothing is gathered ahead for it.
+        let length = flat(desired).length();
+        let ahead = if length > s.offset * 1e-3 {
+            let (lo, hi) = self.bodies[self.index(id)?].cached_bounds;
+            let aside = predict + length.min(2.0 * predict);
+            Some((
+                lo.min(lo + desired) - V(aside, aside + reach, aside),
+                hi.max(hi + desired) + V(aside, aside, aside),
+            ))
+        } else {
+            None
+        };
+        hits.nearby.start(ahead);
+
         // Leave penetration first; reported apart from the requested motion. A few passes
         // resolve overlap with several bodies at once (a pillar against a wall).
         let generation = self.bookkeeping.generation;
@@ -1363,7 +1410,7 @@ impl World {
         if !verified && s.embedded == Embedded::Stay {
             // Left in geometry: clear once no other character overlaps it (the batch
             // separates those).
-            self.character_overlap(id, pose, hits)?;
+            self.character_overlap(id, pose, hits, Wants::All)?;
             resolved = !hits
                 .iter()
                 .any(|h| h.separation < 0.0 && self.characters.contains(h.body));
@@ -1374,7 +1421,7 @@ impl World {
             4
         };
         for _ in 0..passes {
-            self.character_overlap(id, pose, hits)?;
+            self.character_overlap(id, pose, hits, Wants::All)?;
             let mut push = V::ZERO;
             // Other characters are separated by the character interaction rules, not here.
             for h in hits
@@ -1718,8 +1765,6 @@ impl World {
 
         // Grounded test and snapping: walkable static support within reach below. Ground
         // within the prediction counts as support without moving the character (as in Rapier).
-        let predict = self.ground_prediction(s);
-        let reach = (predict / min_up).max(s.offset + s.snap_to_ground.unwrap_or(0.0)) + s.offset;
         if planar {
             // The plane is the support.
         } else if let Some(hit) = self.support_hit(id, pose, reach, min_up, hits)? {
@@ -1927,6 +1972,9 @@ mod still_tests {
         /// Makes every step-up ask the world, never the blocking body first: the reference the
         /// shortcut is compared with.
         pub(super) static ASK_WORLD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Makes every query of a move ask each body of the world for complete hits: the
+        /// reference for the queries that share the bodies around the move.
+        pub(super) static ASK_EVERY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
 
     fn capsule(at: V) -> Body {
@@ -2276,6 +2324,127 @@ mod still_tests {
             }
         }
         assert!(stepped > 0, "some walk stepped onto a ledge");
+    }
+
+    /// A move's queries share the bodies gathered around it and leave out what the move does
+    /// not read: a pressing crowd of pushing characters on rolling terrain among boxes, steps
+    /// and a moving platform ends every tick where it does when each query asks every body.
+    #[test]
+    fn sharing_the_bodies_around_a_move_never_changes_a_crowd() {
+        use crate::approximate::{HeightfieldDesc, Material};
+        let build = |halfspace: bool| {
+            let mut world = World::new(Config::default()).unwrap();
+            let n = 17;
+            let height =
+                |k: usize| 0.4 * libm::sinf(k as Real * 0.9) * libm::cosf(k as Real * 0.23);
+            world
+                .add_heightfield(
+                    HeightfieldDesc {
+                        origin: V(-8.0, 0.0, -8.0),
+                        cell_size: (1.0, 1.0),
+                        columns: n,
+                        rows: n,
+                        heights: (0..n * n).map(height).collect(),
+                        removed_cells: None,
+                        material: Material::default(),
+                    },
+                    Some(1),
+                )
+                .unwrap();
+            if halfspace {
+                world
+                    .add_body(Body::keyed(2, Shape::HalfSpace, V(0.0, -0.2, 0.0), 0.0))
+                    .unwrap();
+            }
+            for k in 0..12 {
+                let at = V(
+                    (k % 4) as Real * 3.5 - 5.0,
+                    0.3,
+                    (k / 4) as Real * 4.0 - 4.0,
+                );
+                let half = V(0.5, if k % 3 == 0 { 2.0 } else { 0.35 }, 0.4);
+                world
+                    .add_body(Body::keyed(10 + k, Shape::Box(half), at, 0.0))
+                    .unwrap();
+            }
+            let mut platform = Body::keyed(40, Shape::Box(V(1.0, 0.1, 1.0)), V(0.0, 0.6, 0.0), 1.0);
+            platform.external = true;
+            let platform = world.add_body(platform).unwrap();
+            let settings = CharacterSettings {
+                max_push: Some(0.04),
+                ..world.character_settings()
+            };
+            let ids: Vec<_> = (0..40)
+                .map(|k| {
+                    let at = V(
+                        (k % 8) as Real * 1.7 - 6.0,
+                        1.4,
+                        (k / 8) as Real * 2.6 - 5.0,
+                    );
+                    let id = world.add_body(capsule(at)).unwrap();
+                    world.add_character(id, settings).unwrap();
+                    id
+                })
+                .collect();
+            (world, ids, platform)
+        };
+        for halfspace in [false, true] {
+            let (mut world, ids, platform) = build(halfspace);
+            let (mut plain, _, _) = build(halfspace);
+            let (mut out, mut expected) = (Vec::new(), Vec::new());
+            let (mut pushed, mut stepped) = (0, 0);
+            for tick in 0..240 {
+                let moves: Vec<_> = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &body)| {
+                        let p = world.body(body).unwrap().position;
+                        // Half of them crowd the middle, the others circle through it.
+                        let to = if k % 2 == 0 {
+                            -p
+                        } else {
+                            V(p.2, 0.0, -p.0) - p * 0.3
+                        };
+                        let to = V(to.0, 0.0, to.2);
+                        let pace = 0.03 + 0.002 * (k % 9) as Real;
+                        let flat = if to == V::ZERO { to } else { to.unit() * pace };
+                        CharacterMove {
+                            body,
+                            desired: flat + V(0.0, if tick % 50 < 2 { 0.1 } else { -0.03 }, 0.0),
+                            exclude: (k % 11 == 0).then_some(platform),
+                            autostep: (k % 3 != 0).then_some(Autostep {
+                                max_height: 0.4,
+                                min_width: 0.2,
+                            }),
+                        }
+                    })
+                    .collect();
+                world.move_characters(&moves, &mut out).unwrap();
+                ASK_EVERY.with(|ask| ask.set(true));
+                plain.move_characters(&moves, &mut expected).unwrap();
+                ASK_EVERY.with(|ask| ask.set(false));
+                for (a, b) in out.iter().zip(&expected) {
+                    assert_eq!(a, b, "tick {tick}");
+                }
+                pushed += out.iter().filter(|r| r.pushed != V::ZERO).count();
+                stepped += out.iter().filter(|r| r.translation.1 > 0.2).count();
+                let at = V(libm::sinf(tick as Real * 0.05), 0.6, 0.0);
+                for w in [&mut world, &mut plain] {
+                    w.set_kinematic_position(platform, at).unwrap();
+                }
+                for &id in &ids {
+                    assert_eq!(
+                        world.body(id).unwrap().position,
+                        plain.body(id).unwrap().position,
+                        "tick {tick}"
+                    );
+                }
+            }
+            assert!(
+                pushed > 0 && stepped > 0,
+                "{pushed} pushes, {stepped} steps"
+            );
+        }
     }
 
     /// A move that tries to push another character is never kept: how far that one can be

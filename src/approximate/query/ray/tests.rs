@@ -1,6 +1,6 @@
 use super::*;
 use crate::approximate::Config;
-use crate::approximate::query::Asker;
+use crate::approximate::query::{Among, Asker};
 
 fn world() -> World {
     World::new(Config {
@@ -393,19 +393,17 @@ fn fixed_body_churn_after_the_wide_tree_is_built_matches_exhaustive() {
             w.shape_query(
                 pose,
                 None,
-                QueryFilter::default(),
-                Asker::Public,
+                (QueryFilter::default(), Asker::Public),
                 &mut overlaps,
-                true,
+                Among::Tree,
             )
             .unwrap();
             w.shape_query(
                 pose,
                 None,
-                QueryFilter::default(),
-                Asker::Public,
+                (QueryFilter::default(), Asker::Public),
                 &mut reference,
-                false,
+                Among::Every,
             )
             .unwrap();
             assert_eq!(overlaps, reference, "round {round} overlap {i}");
