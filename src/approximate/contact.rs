@@ -1002,30 +1002,35 @@ fn reference_current_counted(
 
 // Earliest ray intersection with the actual rounded box: faces, edge cylinders and corner spheres.
 // Unlike an expanded AABB alone, a diagonal near miss does not become a hit.
+// Evaluated in f64: over a substep's travel of many radii, the f32 rounding of `p + v * t` and of
+// the quadratics' discriminants exceeds the surface tolerance and rejected the real impact.
 fn sphere_box_time(s: &Body, b: &Body, r: Real, dt: Real) -> Option<Real> {
     let Shape::Box(h) = b.shape else {
         unreachable!()
     };
-    let p = b.orientation.inverse_rotate(s.position - b.position);
-    let v = b.orientation.inverse_rotate((s.velocity - b.velocity) * dt);
-    let mut best: Real = 2.0;
-    let mut admit = |t: Real| {
+    let (p, v) = primitive::relative_motion(s, b, dt);
+    let h = [h.0, h.1, h.2].map(f64::from);
+    let r = f64::from(r);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let tolerance = 1e-6 * (1.0 + r);
+    let speed = dot(v, v).sqrt();
+    let mut best: f64 = 2.0;
+    let mut admit = |t: f64| {
+        // A start touching within the tolerance is an impact at zero while the sphere closes.
+        let touching = t < 0.0 && -t * speed <= tolerance;
+        let t = if touching { 0.0 } else { t };
         if (0.0..=1.0).contains(&t) {
-            let q = p + v * t;
-            let c = V(
-                q.0.clamp(-h.0, h.0),
-                q.1.clamp(-h.1, h.1),
-                q.2.clamp(-h.2, h.2),
-            );
-            if ((q - c).length() - r).abs() <= 1e-6 * (1.0 + r) {
+            let q: [f64; 3] = std::array::from_fn(|k| p[k] + v[k] * t);
+            let out: [f64; 3] = std::array::from_fn(|k| q[k] - q[k].clamp(-h[k], h[k]));
+            if (dot(out, out).sqrt() - r).abs() <= tolerance && !(touching && dot(out, v) >= 0.0) {
                 best = best.min(t);
             }
         }
     };
     for axis in 0..3 {
         for sign in [-1.0, 1.0] {
-            if v.at(axis).abs() > 1e-14 {
-                admit((sign * (h.at(axis) + r) - p.at(axis)) / v.at(axis));
+            if v[axis].abs() > 1e-14 {
+                admit((sign * (h[axis] + r) - p[axis]) / v[axis]);
             }
         }
     }
@@ -1034,10 +1039,10 @@ fn sphere_box_time(s: &Body, b: &Body, r: Real, dt: Real) -> Option<Real> {
         let w = (axis + 2) % 3;
         for su in [-1.0, 1.0] {
             for sw in [-1.0, 1.0] {
-                let x = p.at(u) - su * h.at(u);
-                let y = p.at(w) - sw * h.at(w);
-                let dx = v.at(u);
-                let dy = v.at(w);
+                let x = p[u] - su * h[u];
+                let y = p[w] - sw * h[w];
+                let dx = v[u];
+                let dy = v[w];
                 for t in roots(
                     dx * dx + dy * dy,
                     2.0 * (x * dx + y * dy),
@@ -1046,7 +1051,7 @@ fn sphere_box_time(s: &Body, b: &Body, r: Real, dt: Real) -> Option<Real> {
                 .into_iter()
                 .flatten()
                 {
-                    if (p.at(axis) + t * v.at(axis)).abs() <= h.at(axis) + 1e-8 {
+                    if (p[axis] + t * v[axis]).abs() <= h[axis] + 1e-8 {
                         admit(t);
                     }
                 }
@@ -1056,8 +1061,8 @@ fn sphere_box_time(s: &Body, b: &Body, r: Real, dt: Real) -> Option<Real> {
     for sx in [-1.0, 1.0] {
         for sy in [-1.0, 1.0] {
             for sz in [-1.0, 1.0] {
-                let d = p - V(h.0 * sx, h.1 * sy, h.2 * sz);
-                for t in roots(v.dot(v), 2.0 * d.dot(v), d.dot(d) - r * r)
+                let d = [p[0] - h[0] * sx, p[1] - h[1] * sy, p[2] - h[2] * sz];
+                for t in roots(dot(v, v), 2.0 * dot(d, v), dot(d, d) - r * r)
                     .into_iter()
                     .flatten()
                 {
@@ -1066,9 +1071,9 @@ fn sphere_box_time(s: &Body, b: &Body, r: Real, dt: Real) -> Option<Real> {
             }
         }
     }
-    (best <= 1.0).then_some(best)
+    (best <= 1.0).then(|| primitive::toward_zero(best))
 }
-fn roots(a: Real, b: Real, c: Real) -> [Option<Real>; 2] {
+fn roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
     if a <= 1e-20 {
         return [None, None];
     }
