@@ -56,7 +56,66 @@ pub(super) enum Asker {
     /// or follows loses to a later hit, as Rapier's character controller casts with
     /// `stop_at_penetration: false`, so the floor a character slides along cannot hide a wall
     /// of the same mesh.
-    Character { also: Option<BodyId> },
+    /// `wants` names what the move reads of the hits; the query may leave out the rest.
+    Character { also: Option<BodyId>, wants: Wants },
+}
+
+/// What a character move reads of a query's hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wants {
+    /// Every hit, complete.
+    All,
+    /// Every hit, but not whether it `starts_overlapping`: `false` for a terrain hit whose sweep
+    /// already tells the rest of it.
+    Approach,
+    /// Hits on static bodies only: what can support a character.
+    Static,
+}
+
+/// The bodies a shape query tests.
+pub(super) enum Among<'a> {
+    /// Those the query tree finds.
+    Tree,
+    /// Those `Nearby` holds, gathered from the query tree when the query reaches past it.
+    Nearby(&'a mut Nearby),
+    /// The body at this storage position alone.
+    One(usize),
+    /// Every body, without any bound test (the tests' exhaustive reference).
+    #[cfg_attr(not(test), expect(dead_code))]
+    Every,
+}
+
+/// The bodies around one character move with their bounds, so its queries, which all reach
+/// about the same place, share one descent of the query tree. It holds only while no body
+/// other than the character itself moves.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Nearby {
+    /// `list` holds every body whose bounds meet this region; `None` before the first query.
+    region: Option<(V, V)>,
+    /// The region a gathering covers beside the query that needs it.
+    ahead: Option<(V, V)>,
+    /// Storage position and bounds, in body order. Halfspaces, which every query tests, are
+    /// left out.
+    list: Vec<(u32, (V, V))>,
+}
+impl Nearby {
+    /// Starts a move whose queries mostly stay within `ahead`, when that is known.
+    pub fn start(&mut self, ahead: Option<(V, V)>) {
+        self.region = None;
+        self.ahead = ahead;
+    }
+    /// Another body moved.
+    pub fn moved(&mut self) {
+        self.region = None;
+    }
+    pub fn capacity_bytes(&self) -> usize {
+        self.list.capacity() * size_of::<(u32, (V, V))>()
+    }
+    fn holds(&self, (lo, hi): (V, V)) -> bool {
+        self.region.is_some_and(|(min, max)| {
+            (0..3).all(|axis| min.at(axis) <= lo.at(axis) && hi.at(axis) <= max.at(axis))
+        })
+    }
 }
 
 /// Translation only, across the complete displacement, with both orientations held fixed.
@@ -248,7 +307,7 @@ impl World {
         filter: QueryFilter,
         hits: &mut Vec<QueryHit>,
     ) -> Result<QueryStats, Box<QueryFailure>> {
-        self.shape_query(pose, None, filter, Asker::Public, hits, true)
+        self.shape_query(pose, None, (filter, Asker::Public), hits, Among::Tree)
     }
     /// All translation-only hits ordered by fraction then BodyId. Initial overlap/touching
     /// is included even for separating/tangential movement; response policy belongs to callers.
@@ -259,46 +318,27 @@ impl World {
         filter: QueryFilter,
         hits: &mut Vec<QueryHit>,
     ) -> Result<QueryStats, Box<QueryFailure>> {
-        self.shape_query(cast.pose, Some(cast), filter, Asker::Public, hits, true)
+        self.shape_query(
+            cast.pose,
+            Some(cast),
+            (filter, Asker::Public),
+            hits,
+            Among::Tree,
+        )
     }
-    /// A shape query for `asker`.
+    /// A shape query for `asker` of the bodies `among`. The hit it lists for a body does not
+    /// depend on which others are tested.
     pub(super) fn shape_query(
-        &self,
-        pose: QueryPose,
-        cast: Option<ShapeCast>,
-        filter: QueryFilter,
-        asker: Asker,
-        hits: &mut Vec<QueryHit>,
-        prune: bool,
-    ) -> Result<QueryStats, Box<QueryFailure>> {
-        self.shape_query_among(pose, cast, (filter, asker), hits, (prune, None))
-    }
-    /// The hit a shape query for `asker` reports for the body at storage position `target`
-    /// alone: what [`Self::shape_query`] lists for that body, without asking the tree or testing
-    /// any other.
-    pub(super) fn shape_query_one(
-        &self,
-        cast: ShapeCast,
-        filter: QueryFilter,
-        asker: Asker,
-        target: usize,
-        hits: &mut Vec<QueryHit>,
-    ) -> Result<QueryStats, Box<QueryFailure>> {
-        let only = Some(target as u32);
-        self.shape_query_among(cast.pose, Some(cast), (filter, asker), hits, (true, only))
-    }
-    fn shape_query_among(
         &self,
         pose: QueryPose,
         cast: Option<ShapeCast>,
         (filter, asker): (QueryFilter, Asker),
         hits: &mut Vec<QueryHit>,
-        (prune, only): (bool, Option<u32>),
+        among: Among<'_>,
     ) -> Result<QueryStats, Box<QueryFailure>> {
         hits.clear();
         let mut stats = QueryStats::default();
-        let result =
-            self.collect_shape_hits(pose, cast, (filter, asker), hits, (prune, only), &mut stats);
+        let result = self.collect_shape_hits(pose, cast, (filter, asker), hits, among, &mut stats);
         if result.is_err() {
             hits.clear();
         }
@@ -316,13 +356,21 @@ impl World {
             Err(reason) => Err(Box::new(QueryFailure { reason, stats })),
         }
     }
+    /// Halfspaces are unbounded: every query tests them.
+    fn push_halfspaces(&self, found: &mut Candidates) {
+        for &id in &self.halfspaces {
+            if let Ok(index) = self.index(id) {
+                found.push(index as u32);
+            }
+        }
+    }
     fn collect_shape_hits(
         &self,
         pose: QueryPose,
         cast: Option<ShapeCast>,
         (filter, asker): (QueryFilter, Asker),
         hits: &mut Vec<QueryHit>,
-        (prune, only): (bool, Option<u32>),
+        among: Among<'_>,
         stats: &mut QueryStats,
     ) -> Result<(), QueryFailureReason> {
         let mut query = pose.body().ok_or(QueryFailureReason::InvalidInput)?;
@@ -338,91 +386,111 @@ impl World {
         let (min, max) = contact::bounds(&query);
         stats.query_bound_preparations += 1;
         let sweep_bounds = (min.min(min + displacement), max.max(max + displacement));
-        // Tree preselection, in BodyId order so results and failures match a full scan.
-        let preselect = || {
-            (prune && self.query_tree.current(self.bookkeeping.generation)).then(|| {
-                let tree = &self.query_tree;
-                let m = tree.magnitude;
-                let magnitude = pose
-                    .position
-                    .abs()
-                    .max_component()
-                    .max(m)
-                    .max(displacement.abs().max_component());
-                // Every target radius is at most twice the leaf coordinate bound.
-                let radii = pose.shape.radius() + 2.0 * m;
-                let pad = 8.0 * Real::EPSILON * (1.0 + magnitude + radii)
-                    + if cast.is_some() {
-                        1e-9 * (1.0 + radii)
-                    } else {
-                        0.0
-                    };
-                let (lo, hi) = (
-                    sweep_bounds.0 - V(pad, pad, pad),
-                    sweep_bounds.1 + V(pad, pad, pad),
-                );
-                let mut found = Candidates::default();
-                let nodes = tree.visit_aabb(
-                    spatial_kernels::Aabb {
-                        min: [lo.0, lo.1, lo.2],
-                        max: [hi.0, hi.1, hi.2],
-                    },
-                    |leaf| {
-                        let index = self.slot_index(leaf.id);
-                        if self.bodies[index].shape != Shape::HalfSpace {
-                            found.push(index as u32);
-                        }
-                    },
-                );
-                crate::work::add(crate::work::Counter::TreeNodes, nodes as u64);
-                // Halfspaces are unbounded: every query tests them.
-                for &id in &self.halfspaces {
-                    if let Ok(index) = self.index(id) {
-                        found.push(index as u32);
+        // The tree's candidates, in body order so results and failures match a full scan.
+        let gather = |(lo, hi): (V, V), found: &mut dyn FnMut(u32)| {
+            let nodes = self.query_tree.visit_aabb(
+                spatial_kernels::Aabb {
+                    min: [lo.0, lo.1, lo.2],
+                    max: [hi.0, hi.1, hi.2],
+                },
+                |leaf| {
+                    let index = self.slot_index(leaf.id);
+                    if self.bodies[index].shape != Shape::HalfSpace {
+                        found(index as u32);
                     }
-                }
+                },
+            );
+            crate::work::add(crate::work::Counter::TreeNodes, nodes as u64);
+        };
+        // The bounds a body must meet to be hit at all.
+        let reach = || {
+            let m = self.query_tree.magnitude;
+            let magnitude = pose
+                .position
+                .abs()
+                .max_component()
+                .max(m)
+                .max(displacement.abs().max_component());
+            // Every target radius is at most twice the leaf coordinate bound.
+            let radii = pose.shape.radius() + 2.0 * m;
+            let pad = 8.0 * Real::EPSILON * (1.0 + magnitude + radii)
+                + if cast.is_some() {
+                    1e-9 * (1.0 + radii)
+                } else {
+                    0.0
+                };
+            (
+                sweep_bounds.0 - V(pad, pad, pad),
+                sweep_bounds.1 + V(pad, pad, pad),
+            )
+        };
+        let current = self.query_tree.current(self.bookkeeping.generation);
+        let prune = !matches!(among, Among::Every);
+        let mut found = Candidates::default();
+        let mut scan = None;
+        match among {
+            // One named body is tested on its own, as it is among any candidates: each target
+            // gives its hit without regard to the others.
+            Among::One(index) => found.push(index as u32),
+            Among::Every => scan = Some(self.ordered_positions()),
+            _ if !current => scan = Some(self.stale_tree_scan()),
+            Among::Tree => {
+                gather(reach(), &mut |index| found.push(index));
+                self.push_halfspaces(&mut found);
                 if self.storage_sorted() {
                     found.sort();
                 } else {
                     found.sort_by_order(&self.bodies);
                 }
-                found
-            })
-        };
-        // One named body is tested on its own, as it is among any candidates: each target
-        // gives its hit without regard to the others.
-        let candidates = match only {
-            Some(index) => {
-                let mut found = Candidates::default();
-                found.push(index);
-                Some(found)
             }
-            None => preselect(),
-        };
-        // Without the tree: every live body, in body order (the tests' exhaustive reference).
-        let scan = candidates.is_none().then(|| {
-            if prune {
-                self.stale_tree_scan()
-            } else {
-                self.ordered_positions()
+            Among::Nearby(nearby) => {
+                let (lo, hi) = reach();
+                if !nearby.holds((lo, hi)) {
+                    let region = nearby
+                        .ahead
+                        .map_or((lo, hi), |(min, max)| (min.min(lo), max.max(hi)));
+                    let list = &mut nearby.list;
+                    list.clear();
+                    gather(region, &mut |index| {
+                        list.push((index, self.bodies[index as usize].cached_bounds));
+                    });
+                    if self.storage_sorted() {
+                        list.sort_unstable_by_key(|&(index, _)| index);
+                    } else {
+                        list.sort_unstable_by_key(|&(index, _)| self.bodies[index as usize].order);
+                    }
+                    nearby.region = Some(region);
+                }
+                for &(index, (min, max)) in &nearby.list {
+                    if min.0 <= hi.0
+                        && lo.0 <= max.0
+                        && min.2 <= hi.2
+                        && lo.2 <= max.2
+                        && min.1 <= hi.1
+                        && lo.1 <= max.1
+                    {
+                        found.push(index);
+                    }
+                }
+                if !self.halfspaces.is_empty() {
+                    self.push_halfspaces(&mut found);
+                    found.sort_by_order(&self.bodies);
+                }
             }
-        });
-        let count = candidates
-            .as_ref()
-            .map_or(scan.as_ref().map_or(0, Vec::len), Candidates::len);
+        }
+        let count = scan.as_ref().map_or(found.len(), Vec::len);
         for n in 0..count {
-            let target = &self.bodies[match (&candidates, &scan) {
-                (Some(found), _) => found.get(n) as usize,
-                (None, Some(scan)) => scan[n],
-                (None, None) => unreachable!(),
-            }];
+            let target = &self.bodies[scan
+                .as_ref()
+                .map_or_else(|| found.get(n) as usize, |scan| scan[n])];
             stats.bodies_visited += 1;
-            if !filter.admits(target)
-                || asker
-                    == (Asker::Character {
-                        also: Some(target.id),
-                    })
-            {
+            let left_out = match asker {
+                Asker::Public => false,
+                Asker::Character { also, wants } => {
+                    also == Some(target.id) || (wants == Wants::Static && !target.is_static())
+                }
+            };
+            if left_out || !filter.admits(target) {
                 stats.filtered_bodies += 1;
                 continue;
             }
@@ -520,6 +588,13 @@ impl World {
                 let field = self.terrain(terrain);
                 let mut terrain_work = geometry_kernels::heightfield::HeightfieldWork3::default();
                 let capsule = super::terrain::capsule_of(&query);
+                let approach_only = matches!(
+                    asker,
+                    Asker::Character {
+                        wants: Wants::Approach,
+                        ..
+                    }
+                );
                 // A terrain is one body, so a cast reports one contact with it: the triangle the
                 // motion runs into first (most head-on among those it starts touching), never
                 // one it starts touching and leaves. A capsule at a cliff's foot or in a corner
@@ -544,7 +619,9 @@ impl World {
                             .map_err(|_| failure(SweepFailure::NonFiniteComputation))?
                             .map(|hit| (primitive::toward_zero(hit.fraction), hit.contact));
                         match swept {
-                            Some((fraction, _)) if fraction != 0.0 => (swept, false),
+                            Some((fraction, _)) if fraction != 0.0 || approach_only => {
+                                (swept, false)
+                            }
                             _ => {
                                 let initial =
                                     field.capsule_contact_counted(p, q, r, 0.0, &mut terrain_work);
