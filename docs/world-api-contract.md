@@ -288,7 +288,11 @@ test against walkable static support: like Rapier's ground prediction, support w
 plus 5 cm (in `length_unit`, measured along the ground's normal as Rapier's contact distance)
 makes the character grounded without moving it, and a character
 that started the move in ground contact (below) and does not move up snaps down to `offset` from
-any gap beyond it within `offset + snap_to_ground`, as Rapier's snap. Crossing a
+any gap beyond it within `offset + snap_to_ground`, as Rapier's snap. A surface too steep to stand
+on that lies in between, such as a step's edge, stops the snap at `offset` from it, also as on
+Rapier, and the ground below still counts as support (#650). A step-up needs something to stand on
+and never carries the character through a corner it clips; Rapier's does, by up to about a
+centimetre at 5 m/s. So no move ends inside static geometry beyond rounding. Crossing a
 positive-time grazing triangle support edge preserves height for that move, like Rapier's
 edge slide; support is still determined from the final pose, so walking off an edge or
 over a hole does not retain grounding. `CharacterMoveResult::ground_contact`

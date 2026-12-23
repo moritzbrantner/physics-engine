@@ -7,7 +7,8 @@
 //! request (the displacement the shooter's step handed the character controller: gravity, the
 //! ground settle and the slide around other fighters included) and the position and grounded
 //! state physics-engine gave it. Both sides replay the requests, so no shooter movement rule is
-//! reimplemented here:
+//! reimplemented here. The recording let slot 2's step-ups press it 2 mm into its gap to the end
+//! wall; its positions there are re-recorded from the engine since #650, 0.1 mm from Rapier's:
 //!
 //! - the engine side is the shooter's adapter: centimetres (`length_unit` 100), a 0.25 cm
 //!   offset, step-up 35/20 on every move, one `move_characters` batch per tick, capsules lifted
