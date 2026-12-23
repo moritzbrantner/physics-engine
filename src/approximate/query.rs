@@ -43,6 +43,23 @@ impl QueryPose {
     }
 }
 
+/// A shape query's body and the bounds it sweeps, prepared once for all that read them.
+pub(super) struct Swept {
+    query: Body,
+    pub bounds: (V, V),
+}
+impl Swept {
+    /// `None` for a pose no query takes.
+    pub fn new(pose: QueryPose, displacement: V) -> Option<Self> {
+        let query = pose.body()?;
+        let (min, max) = contact::bounds(&query);
+        Some(Self {
+            query,
+            bounds: (min.min(min + displacement), max.max(max + displacement)),
+        })
+    }
+}
+
 /// Who asks a shape query, which decides what a cast that starts touching a triangle mesh
 /// reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +171,12 @@ impl Nearby {
     }
     fn holds(&self, (lo, hi): (V, V)) -> bool {
         self.region.is_some_and(|(min, max)| {
-            (0..3).all(|axis| min.at(axis) <= lo.at(axis) && hi.at(axis) <= max.at(axis))
+            min.0 <= lo.0
+                && min.1 <= lo.1
+                && min.2 <= lo.2
+                && hi.0 <= max.0
+                && hi.1 <= max.1
+                && hi.2 <= max.2
         })
     }
 }
@@ -373,13 +395,29 @@ impl World {
         &self,
         pose: QueryPose,
         cast: Option<ShapeCast>,
-        (filter, asker): (QueryFilter, Asker),
+        ask: (QueryFilter, Asker),
+        hits: &mut Vec<QueryHit>,
+        among: Among<'_>,
+    ) -> Result<QueryStats, Box<QueryFailure>> {
+        let mut swept = Swept::new(pose, cast.map_or(V::ZERO, |cast| cast.displacement));
+        self.swept_query(swept.as_mut(), pose, cast, ask, hits, among)
+    }
+    /// [`Self::shape_query`] with `pose` and the displacement of `cast` already prepared.
+    pub(super) fn swept_query(
+        &self,
+        swept: Option<&mut Swept>,
+        pose: QueryPose,
+        cast: Option<ShapeCast>,
+        ask: (QueryFilter, Asker),
         hits: &mut Vec<QueryHit>,
         among: Among<'_>,
     ) -> Result<QueryStats, Box<QueryFailure>> {
         hits.clear();
         let mut stats = QueryStats::default();
-        let result = self.collect_shape_hits(pose, cast, (filter, asker), hits, among, &mut stats);
+        let result = match swept {
+            Some(swept) => self.collect_shape_hits(swept, pose, cast, ask, hits, among, &mut stats),
+            None => Err(QueryFailureReason::InvalidInput),
+        };
         if result.is_err() {
             hits.clear();
         }
@@ -405,8 +443,10 @@ impl World {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn collect_shape_hits(
         &self,
+        swept: &mut Swept,
         pose: QueryPose,
         cast: Option<ShapeCast>,
         (filter, asker): (QueryFilter, Asker),
@@ -414,7 +454,7 @@ impl World {
         among: Among<'_>,
         stats: &mut QueryStats,
     ) -> Result<(), QueryFailureReason> {
-        let mut query = pose.body().ok_or(QueryFailureReason::InvalidInput)?;
+        let (query, sweep_bounds) = (&mut swept.query, swept.bounds);
         let displacement = cast.map_or(V::ZERO, |cast| cast.displacement);
         if !displacement.finite()
             || !(pose.position + displacement).finite()
@@ -424,9 +464,7 @@ impl World {
             return Err(QueryFailureReason::InvalidInput);
         }
         let distance = displacement.length();
-        let (min, max) = contact::bounds(&query);
         stats.query_bound_preparations += 1;
-        let sweep_bounds = (min.min(min + displacement), max.max(max + displacement));
         // The tree's candidates, in body order so results and failures match a full scan.
         let gather = |(lo, hi): (V, V), found: &mut dyn FnMut(u32)| {
             let nodes = self.query_tree.visit_aabb(
@@ -443,16 +481,16 @@ impl World {
             );
             crate::work::add(crate::work::Counter::TreeNodes, nodes as u64);
         };
+        let radius = pose.shape.radius();
+        let magnitude = pose
+            .position
+            .abs()
+            .max_component()
+            .max(displacement.abs().max_component());
         // The bounds a body must meet to be hit at all.
         let reach = || {
             // Only this query's rounding: a leaf already keeps room for its own
             // (`tree::aabb`).
-            let magnitude = pose
-                .position
-                .abs()
-                .max_component()
-                .max(displacement.abs().max_component());
-            let radius = pose.shape.radius();
             let pad = 8.0 * Real::EPSILON * (1.0 + magnitude + radius)
                 + if cast.is_some() {
                     1e-9 * (1.0 + radius)
@@ -569,13 +607,8 @@ impl World {
             if prune && target.shape != Shape::HalfSpace {
                 stats.bound_tests += 1;
                 // Cover floating-point addition rounding and the shared sweep admission tolerance.
-                let magnitude = pose
-                    .position
-                    .abs()
-                    .max_component()
-                    .max(target.position.abs().max_component())
-                    .max(displacement.abs().max_component());
-                let radii = pose.shape.radius() + target.shape.radius();
+                let magnitude = magnitude.max(target.position.abs().max_component());
+                let radii = radius + target.shape.radius();
                 let pad = 8.0 * Real::EPSILON * (1.0 + magnitude + radii)
                     + if cast.is_some() {
                         1e-9 * (1.0 + radii)
@@ -583,10 +616,14 @@ impl World {
                         0.0
                     };
                 let (target_min, target_max) = target.cached_bounds;
-                if (0..3).any(|axis| {
-                    sweep_bounds.1.at(axis) + pad < target_min.at(axis)
-                        || target_max.at(axis) + pad < sweep_bounds.0.at(axis)
-                }) {
+                let (lo, hi) = sweep_bounds;
+                if hi.0 + pad < target_min.0
+                    || target_max.0 + pad < lo.0
+                    || hi.1 + pad < target_min.1
+                    || target_max.1 + pad < lo.1
+                    || hi.2 + pad < target_min.2
+                    || target_max.2 + pad < lo.2
+                {
                     continue;
                 }
             }
@@ -599,11 +636,11 @@ impl World {
                 // keeps deepest: a capsule with a collapsed segment and no radius there.
                 let polytope = || {
                     matches!(query.shape, Shape::Box(_) | Shape::Wedge(_)).then(|| {
-                        let low = primitive::deepest_along(&query, normal);
+                        let low = primitive::deepest_along(query, normal);
                         (low, low, 0.0)
                     })
                 };
-                let Some((p, q, r)) = super::terrain::capsule_of(&query).or_else(polytope) else {
+                let Some((p, q, r)) = super::terrain::capsule_of(query).or_else(polytope) else {
                     return Err(failure(SweepFailure::InvalidGeometryInput));
                 };
                 let initial = halfspace::capsule_halfspace_contact(p, q, r, point, normal);
@@ -652,7 +689,7 @@ impl World {
             if let Shape::Heightfield { terrain, .. } = target.shape {
                 let field = self.terrain(terrain);
                 let mut terrain_work = geometry_kernels::heightfield::HeightfieldWork3::default();
-                let capsule = super::terrain::capsule_of(&query);
+                let capsule = super::terrain::capsule_of(query);
                 let approach_only = matches!(
                     asker,
                     Asker::Character {
@@ -708,7 +745,7 @@ impl World {
                     // Boxes and wedges: overlap only (door probes); terrain casts take
                     // spheres and capsules.
                     (None, None) => {
-                        let Some(polytope) = primitive::polytope_of(&query) else {
+                        let Some(polytope) = primitive::polytope_of(query) else {
                             return Err(failure(SweepFailure::InvalidGeometryInput));
                         };
                         let initial = field.polytope_contact_counted(
@@ -763,11 +800,11 @@ impl World {
                 let prepared = self.convex_hull(hull);
                 let mut hull_work = super::convex_hull::HullWork::default();
                 let outcome = if matches!(query.shape, Shape::Box(_)) && cast.is_none() {
-                    primitive::box_hull_overlap(prepared, &query, target, stats)
+                    primitive::box_hull_overlap(prepared, query, target, stats)
                         .map(|contact| contact.map(|c| (0.0, c, c.separation < 0.0, 0)))
                 } else {
                     prepared.capsule_query(
-                        &query,
+                        query,
                         target,
                         displacement,
                         cast.map(|c| c.max_iterations),
@@ -814,7 +851,7 @@ impl World {
             }
             if matches!(target.shape, Shape::TriangleMesh { .. }) {
                 if let Some(hit) = self
-                    .mesh_shape_hit(target, &query, cast, asker, stats)
+                    .mesh_shape_hit(target, query, cast, asker, stats)
                     .map_err(failure)?
                 {
                     let capacity = hits.capacity();
@@ -828,7 +865,7 @@ impl World {
             // child's index; a primitive is its own one child.
             let children = super::compound::children(&self.compounds, target);
             let hit = if children.is_empty() {
-                primitive_hit(&mut query, pose.position, target, cast, displacement, stats)
+                primitive_hit(query, pose.position, target, cast, displacement, stats)
                     .map_err(failure)?
             } else {
                 let mut best: Option<QueryHit> = None;
@@ -857,7 +894,7 @@ impl World {
                         }
                     }
                     if let Some(mut hit) =
-                        primitive_hit(&mut query, pose.position, &child, cast, displacement, stats)
+                        primitive_hit(query, pose.position, &child, cast, displacement, stats)
                             .map_err(failure)?
                         && best.is_none_or(|best| hit.fraction < best.fraction)
                     {
