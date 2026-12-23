@@ -9,7 +9,7 @@
 
 mod batch;
 
-use super::query::{Among, Asker, Nearby, Wants};
+use super::query::{Among, Asker, Nearby, Swept, Wants};
 use super::{
     Body, BodyId, Error, QueryFilter, QueryHit, QueryPose, Real, Shape, ShapeCast, Vector as V,
     World,
@@ -350,13 +350,10 @@ impl Hits {
         self.any = false;
     }
 
-    /// A query of `pose` swept by `displacement` follows: its candidates are the bodies whose
-    /// bounds meet these swept bounds (`World::shape_query`).
-    fn see(&mut self, pose: QueryPose, displacement: V) {
-        let bounds = pose.body().map(|body| {
-            let (lo, hi) = super::contact::bounds(&body);
-            (lo.min(lo + displacement), hi.max(hi + displacement))
-        });
+    /// A query of `swept` follows: its candidates are the bodies whose bounds meet its swept
+    /// bounds (`World::swept_query`).
+    fn see(&mut self, swept: Option<&Swept>) {
+        let bounds = swept.map(|swept| swept.bounds);
         self.seen = match (self.any, self.seen, bounds) {
             (false, _, bounds) => bounds,
             (true, Some((lo, hi)), Some((min, max))) => Some((lo.min(min), hi.max(max))),
@@ -1217,7 +1214,8 @@ impl World {
         hits: &mut Hits,
         wants: Wants,
     ) -> Result<(), super::QueryFailureReason> {
-        hits.see(pose, cast.map_or(V::ZERO, |cast| cast.displacement));
+        let mut swept = Swept::new(pose, cast.map_or(V::ZERO, |cast| cast.displacement));
+        hits.see(swept.as_ref());
         let filter = QueryFilter {
             exclude: Some(id),
             ..QueryFilter::default()
@@ -1232,7 +1230,7 @@ impl World {
             };
         }
         let ask = (filter, self.asker(id, wants));
-        match self.shape_query(pose, cast, ask, list, Among::Nearby(nearby)) {
+        match self.swept_query(swept.as_mut(), pose, cast, ask, list, Among::Nearby(nearby)) {
             Ok(_) => Ok(()),
             Err(failure) => Err(failure.reason),
         }
@@ -1280,15 +1278,23 @@ impl World {
             return None;
         }
         crate::work::add(crate::work::Counter::CharacterCasts, 1);
-        hits.see(pose, displacement);
+        let mut swept = Swept::new(pose, displacement);
+        hits.see(swept.as_ref());
         let filter = QueryFilter {
             exclude: Some(id),
             ..QueryFilter::default()
         };
         let cast = ShapeCast::new(pose, displacement);
         let ask = (filter, self.asker(id, Wants::All));
-        self.shape_query(pose, Some(cast), ask, hits, Among::One(target))
-            .ok()?;
+        self.swept_query(
+            swept.as_mut(),
+            pose,
+            Some(cast),
+            ask,
+            hits,
+            Among::One(target),
+        )
+        .ok()?;
         hits.iter()
             .copied()
             .find(|h| h.starts_overlapping || h.normal.dot(displacement) < 0.0)
