@@ -50,7 +50,9 @@ pub fn world(case: Case, count: usize, storage: BodyStorage) -> World {
             ),
             Case::Converging => {
                 let angle = std::f32::consts::TAU * i as f32 / count as f32;
-                let (sin, cos) = angle.sin_cos();
+                // libm, as in the engine: std's last bit differs between platforms, and the
+                // pinned event counts depend on it.
+                let (sin, cos) = libm::sincosf(angle);
                 let speed = (ring_radius + 0.5) * 60.0;
                 (
                     V(ring_radius * cos, ring_radius * sin, 0.0),

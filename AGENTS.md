@@ -39,6 +39,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings   # crate, oracle, demo-wasm
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
+cargo test --profile quick --locked --test joints   # edit loop on one test file: unoptimized, so it builds several times faster
 cargo test --workspace --locked --features physics-engine/checkpoints,physics-engine/parallel
 cargo test --locked --features checkpoints,indexed-storage   # every suite on BodyStorage::Indexed
 bash scripts/build-pages.sh                  # Pages build + WASM smoke test

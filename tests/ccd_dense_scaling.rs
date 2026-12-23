@@ -116,7 +116,7 @@ fn converging_sweeps_produce_deterministic_real_impacts() {
         let indexed = sample(Case::Converging, count, BodyStorage::Indexed);
         verify_converging(&ordered);
         if count == 64 {
-            assert_eq!(ordered.impacts, 268, "dense event chronology changed");
+            assert_eq!(ordered.impacts, 267, "dense event chronology changed");
             assert_eq!(ordered.fallbacks, 64, "dense budget behavior changed");
         }
         assert_eq!(ordered, indexed, "storage divergence at n={count}");
