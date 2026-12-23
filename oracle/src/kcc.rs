@@ -138,6 +138,8 @@ pub mod engine {
         pub ids: Vec<BodyId>,
         pub moves: Vec<CharacterMove>,
         pub results: Vec<CharacterMoveResult>,
+        /// Moves them by `move_characters_parallel`.
+        pub parallel: bool,
     }
 
     impl Characters {
@@ -152,6 +154,7 @@ pub mod engine {
                 ids: Vec::new(),
                 moves: Vec::new(),
                 results: Vec::new(),
+                parallel: false,
             };
             for body in bodies {
                 characters.add(body, settings);
@@ -185,9 +188,12 @@ pub mod engine {
             for (lane, &body) in self.ids.iter().enumerate() {
                 self.moves.push(each(lane, body));
             }
-            self.world
-                .move_characters(&self.moves, &mut self.results)
-                .unwrap();
+            let run = if self.parallel {
+                World::move_characters_parallel
+            } else {
+                World::move_characters
+            };
+            run(&mut self.world, &self.moves, &mut self.results).unwrap();
         }
 
         /// A body's position.

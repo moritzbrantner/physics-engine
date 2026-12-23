@@ -43,7 +43,7 @@ pub fn scenario() -> Scenario {
         capabilities: "C2 C7 C16",
         ticks: TICKS,
         #[cfg(feature = "engine")]
-        engine: |storage| Box::new(engine::Sim::new(storage)),
+        engine: |storage| Box::new(engine::Sim::new(storage, false)),
         #[cfg(feature = "rapier")]
         rapier: || Box::new(rapier::Sim::new(true)),
         #[cfg(feature = "rapier")]
@@ -51,6 +51,16 @@ pub fn scenario() -> Scenario {
         #[cfg(feature = "rapier")]
         bare_gated: true,
         check,
+    }
+}
+
+/// The same fight as one `move_characters_parallel` batch per tick (here on one thread).
+pub fn parallel() -> Scenario {
+    Scenario {
+        name: "crowd-fight-parallel",
+        #[cfg(feature = "engine")]
+        engine: |storage| Box::new(engine::Sim::new(storage, true)),
+        ..scenario()
     }
 }
 
@@ -102,7 +112,7 @@ mod engine {
         directions: Vec<[f32; 2]>,
     }
     impl Sim {
-        pub fn new(storage: BodyStorage) -> Self {
+        pub fn new(storage: BodyStorage, parallel: bool) -> Self {
             let settings = CharacterSettings {
                 offset: OFFSET,
                 plane: Some(REST),
@@ -111,8 +121,10 @@ mod engine {
             let (starts, directions): (Vec<_>, Vec<_>) = characters().into_iter().unzip();
             let statics = [fixed(1, Shape::HalfSpace, [0.0; 3])];
             let bodies = capsules(1_000, Shape::capsule(HALF, RADIUS), starts);
+            let mut characters = Characters::new(world(storage, statics), bodies, settings);
+            characters.parallel = parallel;
             Self {
-                characters: Characters::new(world(storage, statics), bodies, settings),
+                characters,
                 directions,
             }
         }

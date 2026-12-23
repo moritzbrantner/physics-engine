@@ -7,6 +7,8 @@
 //! desired motion never moves it. Penetration is resolved first and reported separately from
 //! the requested motion, unless the character's [`Embedded`] setting leaves it in place.
 
+mod batch;
+
 use super::query::{Among, Asker, Nearby, Wants};
 use super::{
     Body, BodyId, Error, QueryFilter, QueryHit, QueryPose, Real, Shape, ShapeCast, Vector as V,
@@ -221,13 +223,16 @@ pub(super) struct Characters {
     /// overlap any other, so every character checks again once.
     placements: u64,
     /// Batch scratch kept between calls so a warm batch allocates nothing.
-    batch: Vec<(super::Order, usize, CharacterState)>,
+    batch: Vec<Entry>,
     separation: Vec<V>,
     hits: Hits,
     nearby: Vec<BodyId>,
-    /// The bodies near a blocked move, gathered to compare with the ones it was kept beside.
-    beside: Vec<Near>,
+    plan: Plan,
+    rounds: batch::Rounds,
 }
+
+/// One move of a batch: its body's order, its index in the caller's slice and its character.
+type Entry = (super::Order, usize, CharacterState);
 
 /// A move's reusable hit buffer, with the bounds of every query made into it since
 /// [`Hits::watch`]: what a kept blocked move depends on (#635).
@@ -240,6 +245,77 @@ pub(super) struct Hits {
     any: bool,
     /// The bodies around the move under way.
     nearby: Nearby,
+    /// The bodies near a blocked move, gathered to compare with the ones it was kept beside.
+    beside: Vec<Near>,
+}
+
+/// What one character move does, found without changing the world ([`World::plan_move`]) and
+/// applied by [`World::commit_move`].
+#[derive(Clone, Debug)]
+struct Plan {
+    result: CharacterMoveResult,
+    /// The points the character passes in straight lines, its start first and its end last.
+    path: Vec<V>,
+    /// The characters it pushed, in order.
+    pushes: Vec<Push>,
+    /// Whether the character ends free of overlap.
+    clear: bool,
+    /// The character's [`Characters::verified_clear`] after the move.
+    verified: Option<(QueryPose, f64)>,
+    kept: Kept,
+    /// The rest of a kept blocked move, when `kept` is one.
+    blocked: BlockedMove,
+}
+
+/// One push of another character during a move.
+#[derive(Clone, Copy, Debug)]
+struct Push {
+    body: BodyId,
+    from: V,
+    to: V,
+    /// The translation it received, `to - from` before rounding.
+    by: V,
+}
+
+/// What becomes of a character's kept outcome ([`Characters::still`]) after a move.
+#[derive(Clone, Copy, Debug)]
+enum Kept {
+    /// The move reused it.
+    Reused,
+    Nothing,
+    /// This one, whose tests reached the given distance beyond the character's bounds.
+    Outcome(StillMove, Real),
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            result: CharacterMoveResult::none(BodyId::NONE),
+            path: Vec::new(),
+            pushes: Vec::new(),
+            clear: false,
+            verified: None,
+            kept: Kept::Nothing,
+            blocked: BlockedMove::default(),
+        }
+    }
+}
+
+impl CharacterMoveResult {
+    /// The result of a move that did nothing.
+    fn none(body: BodyId) -> Self {
+        Self {
+            body,
+            translation: V::ZERO,
+            depenetration: V::ZERO,
+            pushed: V::ZERO,
+            grounded: false,
+            ground_contact: false,
+            support: None,
+            contacts: 0,
+            tether: V::ZERO,
+        }
+    }
 }
 
 impl core::ops::Deref for Hits {
@@ -255,7 +331,19 @@ impl core::ops::DerefMut for Hits {
     }
 }
 
+impl Plan {
+    fn capacity_bytes(&self) -> usize {
+        use super::bookkeeping::bytes;
+        bytes(&self.path) + bytes(&self.pushes) + bytes(&self.blocked.near)
+    }
+}
+
 impl Hits {
+    fn capacity_bytes(&self) -> usize {
+        use super::bookkeeping::bytes;
+        bytes(&self.list) + self.nearby.capacity_bytes() + bytes(&self.beside)
+    }
+
     /// Starts recording the bounds of the queries that follow.
     fn watch(&mut self) {
         self.seen = None;
@@ -547,10 +635,10 @@ impl World {
         let c = &self.characters;
         bytes(&c.batch)
             + bytes(&c.separation)
-            + bytes(&c.hits.list)
-            + c.hits.nearby.capacity_bytes()
+            + c.hits.capacity_bytes()
             + bytes(&c.nearby)
-            + bytes(&c.beside)
+            + c.plan.capacity_bytes()
+            + c.rounds.capacity_bytes()
     }
 
     /// Default character settings in this world's length unit.
@@ -636,20 +724,37 @@ impl World {
         crate::work::add(crate::work::Counter::CharacterBatches, 1);
         crate::work::add(crate::work::Counter::CharacterMoves, moves.len() as u64);
         out.clear();
+        self.with_batch(moves, |world, batch, separation| {
+            world.separate_characters(moves, batch, separation, None)?;
+            out.resize(moves.len(), CharacterMoveResult::none(BodyId::NONE));
+            world.move_in_turn(moves, batch, separation, out)
+        })?;
+        self.report_pushes(out);
+        Ok(())
+    }
+
+    /// Runs `f` with the validated moves of a batch in body order and their zeroed separations.
+    fn with_batch(
+        &mut self,
+        moves: &[CharacterMove],
+        f: impl FnOnce(&mut Self, &[Entry], &mut [V]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut batch = std::mem::take(&mut self.characters.batch);
         let mut separation = std::mem::take(&mut self.characters.separation);
-        let result = self.move_batch(moves, out, &mut batch, &mut separation);
+        separation.clear();
+        separation.resize(moves.len(), V::ZERO);
+        let result = self
+            .collect_batch(moves, &mut batch)
+            .and_then(|()| f(self, &batch, &mut separation));
         self.characters.batch = batch;
         self.characters.separation = separation;
         result
     }
 
-    fn move_batch(
+    fn collect_batch(
         &mut self,
         moves: &[CharacterMove],
-        out: &mut Vec<CharacterMoveResult>,
-        batch: &mut Vec<(super::Order, usize, CharacterState)>,
-        separation: &mut Vec<V>,
+        batch: &mut Vec<Entry>,
     ) -> Result<(), Error> {
         batch.clear();
         for (n, m) in moves.iter().enumerate() {
@@ -673,78 +778,97 @@ impl World {
             }
         }
         batch.sort_unstable_by_key(|&(order, n, _)| (order, n));
-        separation.clear();
-        separation.resize(moves.len(), V::ZERO);
-        self.separate_characters(moves, batch, separation)?;
-        out.resize(
-            moves.len(),
-            CharacterMoveResult {
-                body: BodyId::NONE,
-                translation: V::ZERO,
-                depenetration: V::ZERO,
-                pushed: V::ZERO,
-                grounded: false,
-                ground_contact: false,
-                support: None,
-                contacts: 0,
-                tether: V::ZERO,
-            },
-        );
-        for &(_, n, state) in batch.iter() {
-            let m = moves[n];
-            let mut result = self.move_character(m.body, m.desired, m.autostep, state)?;
-            result.depenetration += separation[n];
-            out[n] = result;
-        }
-        for &(_, n, _) in batch.iter() {
-            out[n].pushed = self
-                .characters
-                .pushed(moves[n].body)
-                .map_or(V::ZERO, |p| *p);
-        }
         Ok(())
     }
 
+    /// Moves the characters of `batch` one after another, each against the world as the last
+    /// one left it, and records their results.
+    fn move_in_turn(
+        &mut self,
+        moves: &[CharacterMove],
+        batch: &[Entry],
+        separation: &[V],
+        out: &mut [CharacterMoveResult],
+    ) -> Result<(), Error> {
+        let mut hits = std::mem::take(&mut self.characters.hits);
+        let mut plan = std::mem::take(&mut self.characters.plan);
+        let mut result = Ok(());
+        for &(_, n, state) in batch {
+            result = self
+                .plan_move(&moves[n], state, &mut hits, &mut plan)
+                .and_then(|()| self.commit_move(&mut plan));
+            if result.is_err() {
+                break;
+            }
+            out[n] = plan.result;
+            out[n].depenetration += separation[n];
+        }
+        self.characters.hits = hits;
+        self.characters.plan = plan;
+        result
+    }
+
+    /// Fills in what each character of a finished batch received from pushes.
+    fn report_pushes(&mut self, out: &mut [CharacterMoveResult]) {
+        for result in out {
+            if let Some(pushed) = self.characters.pushed(result.body) {
+                result.pushed = *pushed;
+            }
+        }
+    }
+
     /// Separates overlapping characters of one batch horizontally, half each, in body order.
-    /// A character overlapping one outside the batch moves the whole way.
+    /// A character overlapping one outside the batch moves the whole way. `overlapping`, when
+    /// given, tells per batch entry whether it overlaps another character where it now stands.
     fn separate_characters(
         &mut self,
         moves: &[CharacterMove],
-        batch: &[(super::Order, usize, CharacterState)],
+        batch: &[Entry],
         separation: &mut [V],
+        overlapping: Option<&[bool]>,
     ) -> Result<(), Error> {
         let mut hits = std::mem::take(&mut self.characters.hits);
-        let result = self.separate_with(moves, batch, separation, &mut hits);
+        let result = self.separate_with(moves, batch, separation, overlapping, &mut hits);
         self.characters.hits = hits;
         result
+    }
+
+    /// The bodies character `id` overlaps or touches where it stands, for separation.
+    fn separation_hits(&self, id: BodyId, hits: &mut Hits) -> Result<(), Error> {
+        let pose = self.character_pose(id)?;
+        let filter = QueryFilter {
+            exclude: Some(id),
+            ..QueryFilter::default()
+        };
+        crate::work::add(crate::work::Counter::CharacterOverlaps, 1);
+        self.overlap_shape(pose, filter, hits)
+            .map_err(|_| Error::InvalidInput)?;
+        Ok(())
     }
 
     fn separate_with(
         &mut self,
         moves: &[CharacterMove],
-        batch: &[(super::Order, usize, CharacterState)],
+        batch: &[Entry],
         separation: &mut [V],
+        overlapping: Option<&[bool]>,
         hits: &mut Hits,
     ) -> Result<(), Error> {
         let generation = self.bookkeeping.generation;
-        for &(_, n, state) in batch {
+        // Nobody has moved yet, so what `overlapping` tells still holds.
+        let mut told = overlapping;
+        for (k, &(_, n, state)) in batch.iter().enumerate() {
             let id = moves[n].body;
             // Two characters can only overlap if one of them was placed or the layout changed.
-            if self.characters.is_clear(id, generation) {
+            if self.characters.is_clear(id, generation) || told.is_some_and(|told| !told[k]) {
                 continue;
             }
-            let pose = self.character_pose(id)?;
-            let filter = QueryFilter {
-                exclude: Some(id),
-                ..QueryFilter::default()
-            };
-            crate::work::add(crate::work::Counter::CharacterOverlaps, 1);
-            self.overlap_shape(pose, filter, hits)
-                .map_err(|_| Error::InvalidInput)?;
+            self.separation_hits(id, hits)?;
             for h in hits.iter().filter(|h| h.separation < 0.0) {
                 if !self.characters.contains(h.body) {
                     continue;
                 }
+                told = None;
                 let n_flat = V(h.normal.0, 0.0, h.normal.2);
                 if n_flat == V::ZERO {
                     continue;
@@ -775,19 +899,26 @@ impl World {
         Ok(())
     }
 
-    /// Moves character `id` by up to `by` (horizontal), stopping `offset` short of whatever
-    /// it would run into; the pusher behind it is passed by. Returns the distance moved.
+    /// Has a move push character `id` by up to `by` (horizontal), stopping `offset` short of
+    /// whatever it would run into; the pusher behind it is passed by. The push joins `pushes`,
+    /// and the move's later queries meet the character where it was pushed to. Returns the
+    /// distance moved.
     fn push_character(
-        &mut self,
+        &self,
         id: BodyId,
         pusher: BodyId,
         by: V,
         settings: CharacterSettings,
         hits: &mut Hits,
+        pushes: &mut Vec<Push>,
     ) -> Result<Real, Error> {
         let length = by.length();
         let direction = by * (1.0 / length);
-        let pose = self.character_pose(id)?;
+        let index = self.index(id)?;
+        let mut pose = self.character_pose(id)?;
+        if let Some(position) = hits.nearby.displaced(index) {
+            pose.position = position;
+        }
         let reach = length + settings.offset;
         let travel =
             match self.blocking_hit(id, pose, direction * reach, hits, |b| b.id != pusher)? {
@@ -807,11 +938,14 @@ impl World {
                 }
             };
         if travel > 0.0 {
-            self.place_kinematic(id, pose.position + direction * travel)?;
-            hits.nearby.moved();
-            if let Some(pushed) = self.characters.pushed(id) {
-                *pushed += direction * travel;
-            }
+            let to = pose.position + direction * travel;
+            hits.nearby.displace(index, &self.bodies[index], to);
+            pushes.push(Push {
+                body: id,
+                from: pose.position,
+                to,
+                by: direction * travel,
+            });
         }
         Ok(travel)
     }
@@ -936,11 +1070,12 @@ impl World {
     /// it, each where it was (#635). The pose, exclusion, layout and static geometry are the
     /// caller's to compare, as for a zero-motion outcome.
     fn blocked_stands(
-        &mut self,
+        &self,
         id: BodyId,
         slot: usize,
         desired: V,
         autostep: Option<Autostep>,
+        beside: &mut Vec<Near>,
     ) -> bool {
         let kept = &self.characters.blocked[slot];
         if (kept.desired, kept.autostep) != BlockedMove::request(desired, autostep)
@@ -948,27 +1083,22 @@ impl World {
         {
             return false;
         }
-        let seen = kept.seen;
-        let mut beside = std::mem::take(&mut self.characters.beside);
-        let stands = self.bodies_beside(id, seen, &mut beside)
-            && beside == self.characters.blocked[slot].near;
-        self.characters.beside = beside;
-        stands
+        self.bodies_beside(id, kept.seen, beside) && *beside == kept.near
     }
 
-    /// Keeps the outcome `result` of a move with motion that left character `id` where it
+    /// Fills `blocked` to keep the outcome `result` of a move with motion that left character `id` where it
     /// stood, for the next same request (#635). `seen` bounds the move's queries. Returns how
     /// far beyond the character's bounds they reached, or `None` when the move is not kept: its
     /// queries are unbounded or reach farther than the character is tall (a fast fall stopped
     /// where it stands; `Characters::still_reach` must stay small, since a static body moved in
     /// place drops every outcome within twice that), or the bodies beside it cannot be told.
     fn keep_blocked(
-        &mut self,
+        &self,
         id: BodyId,
-        slot: usize,
         (desired, autostep): (V, Option<Autostep>),
         result: &CharacterMoveResult,
         seen: Option<(V, V)>,
+        blocked: &mut BlockedMove,
     ) -> Option<Real> {
         let (lo, hi) = seen?;
         // A query takes the bodies whose bounds meet its own within a rounding allowance of 8
@@ -991,10 +1121,10 @@ impl World {
         if beyond.is_nan() || beyond > 2.0 * (half_segment + radius) {
             return None;
         }
-        let mut near = std::mem::take(&mut self.characters.blocked[slot].near);
+        let mut near = std::mem::take(&mut blocked.near);
         let told = self.bodies_beside(id, seen, &mut near);
         let (desired, autostep) = BlockedMove::request(desired, autostep);
-        self.characters.blocked[slot] = BlockedMove {
+        *blocked = BlockedMove {
             desired,
             autostep,
             roster: self.characters.roster,
@@ -1096,7 +1226,7 @@ impl World {
         #[cfg(test)]
         if still_tests::ASK_EVERY.with(core::cell::Cell::get) {
             let ask = (filter, self.asker(id, Wants::All));
-            return match self.shape_query(pose, cast, ask, list, Among::Every) {
+            return match self.shape_query(pose, cast, ask, list, nearby.every()) {
                 Ok(_) => Ok(()),
                 Err(failure) => Err(failure.reason),
             };
@@ -1146,7 +1276,7 @@ impl World {
             return None;
         }
         let target = self.index(blocker).ok()?;
-        if self.bodies[target].movable() {
+        if self.bodies[target].movable() || hits.nearby.displaced(target).is_some() {
             return None;
         }
         crate::work::add(crate::work::Counter::CharacterCasts, 1);
@@ -1336,27 +1466,58 @@ impl World {
         s.offset + GROUND_PREDICTION * self.scene.length_unit
     }
 
-    fn move_character(
-        &mut self,
-        id: BodyId,
-        desired: V,
-        autostep: Option<Autostep>,
-        state: CharacterState,
-    ) -> Result<CharacterMoveResult, Error> {
-        let mut hits = std::mem::take(&mut self.characters.hits);
-        let result = self.move_character_with(id, desired, autostep, state, &mut hits);
-        self.characters.hits = hits;
-        result
+    /// Applies what [`Self::plan_move`] found for a character in the unchanged world.
+    fn commit_move(&mut self, plan: &mut Plan) -> Result<(), Error> {
+        for push in &plan.pushes {
+            self.place_kinematic(push.body, push.to)?;
+            if let Some(pushed) = self.characters.pushed(push.body) {
+                *pushed += push.by;
+            }
+        }
+        let id = plan.result.body;
+        if let (Some(&start), Some(&end)) = (plan.path.first(), plan.path.last())
+            && end != start
+        {
+            self.place_kinematic(id, end)?;
+        }
+        let slot = self.characters.slot(id).ok_or(Error::MissingBody(id))?;
+        let c = &mut self.characters;
+        c.verified_clear[slot] = plan.verified;
+        match plan.kept {
+            Kept::Reused => {}
+            Kept::Nothing => c.still[slot] = None,
+            Kept::Outcome(still, reach) => {
+                c.still[slot] = Some(still);
+                c.still_reach = c.still_reach.max(reach);
+                if still.blocked {
+                    // The buffers trade places, so neither side allocates once warm.
+                    std::mem::swap(&mut c.blocked[slot], &mut plan.blocked);
+                }
+            }
+        }
+        // Keep the inter-character separation hint. Static penetration is checked
+        // independently from the physical pose on the next move.
+        let generation = self.bookkeeping.generation;
+        self.characters
+            .set_clear(id, plan.clear.then_some(generation));
+        Ok(())
     }
 
-    fn move_character_with(
-        &mut self,
-        id: BodyId,
-        desired: V,
-        autostep: Option<Autostep>,
+    /// Finds what `movement` does against the world as it is, without changing it: the
+    /// character's path and result, the characters it pushes and what is kept for its next
+    /// move, all in `plan`.
+    fn plan_move(
+        &self,
+        &CharacterMove {
+            body: id,
+            desired,
+            autostep,
+            ..
+        }: &CharacterMove,
         state: CharacterState,
         hits: &mut Hits,
-    ) -> Result<CharacterMoveResult, Error> {
+        plan: &mut Plan,
+    ) -> Result<(), Error> {
         let s = state.settings;
         let up = V::Y;
         let min_up = libm::cosf(s.max_slope);
@@ -1365,18 +1526,19 @@ impl World {
         let flat = |v: V| if planar { V(v.0, 0.0, v.2) } else { v };
         let mut pose = self.character_pose(id)?;
         let start_pose = pose;
-        let start = pose.position;
-        let mut result = CharacterMoveResult {
-            body: id,
-            translation: V::ZERO,
-            depenetration: V::ZERO,
-            pushed: V::ZERO,
-            grounded: false,
-            ground_contact: false,
-            support: None,
-            contacts: 0,
-            tether: V::ZERO,
-        };
+        let Plan {
+            result,
+            path,
+            pushes,
+            clear,
+            verified: verified_clear,
+            kept,
+            blocked,
+        } = plan;
+        *result = CharacterMoveResult::none(id);
+        path.clear();
+        path.push(pose.position);
+        pushes.clear();
         let mut push_budget = s.max_push.unwrap_or(0.0);
 
         // How far below it the character finds ground, once it has moved.
@@ -1404,8 +1566,9 @@ impl World {
         // decision. Terrain motion can leave a small overlap; a reconstructed world
         // must resolve exactly the same physical pose as an uninterrupted one (#500).
         let slot = self.characters.slot(id).ok_or(Error::MissingBody(id))?;
+        *verified_clear = self.characters.verified_clear[slot];
         let verified = self.characters.is_clear(id, generation)
-            && self.characters.verified_clear[slot] == Some((pose, self.elapsed));
+            && *verified_clear == Some((pose, self.elapsed));
         let mut resolved = verified;
         if !verified && s.embedded == Embedded::Stay {
             // Left in geometry: clear once no other character overlaps it (the batch
@@ -1446,11 +1609,12 @@ impl World {
                     .iter()
                     .any(|h| h.separation < 0.0 && self.characters.contains(h.body));
                 if resolved {
-                    self.characters.verified_clear[slot] = Some((pose, self.elapsed));
+                    *verified_clear = Some((pose, self.elapsed));
                 }
                 break;
             }
             pose.position += push;
+            path.push(pose.position);
             result.depenetration += push;
         }
 
@@ -1472,7 +1636,7 @@ impl World {
         let motionless = flat(desired).length() <= s.offset * 1e-3;
         let still = (!planar
             && result.depenetration == V::ZERO
-            && self.characters.verified_clear[slot] == Some((pose, self.elapsed)))
+            && *verified_clear == Some((pose, self.elapsed)))
         .then(|| StillMove::key(pose));
         let (exclude, revision) = (self.characters.exclude[slot], self.still_revision);
         if let Some(key) = still
@@ -1483,7 +1647,7 @@ impl World {
                     && last.revision == revision
                     && last.blocked != motionless
             })
-            && (motionless || self.blocked_stands(id, slot, desired, autostep))
+            && (motionless || self.blocked_stands(id, slot, desired, autostep, &mut hits.beside))
         {
             if last.blocked {
                 let kept = &self.characters.blocked[slot];
@@ -1493,9 +1657,9 @@ impl World {
             result.grounded = last.support.is_some();
             result.support = last.support;
             result.ground_contact = last.ground_contact;
-            self.characters
-                .set_clear(id, resolved.then_some(generation));
-            return Ok(result);
+            *kept = Kept::Reused;
+            *clear = resolved;
+            return Ok(());
         }
         // From here on the queries' bounds are recorded: what a kept blocked move depends on.
         hits.watch();
@@ -1517,6 +1681,7 @@ impl World {
         // steep to stand on.
         let mut last_face: Option<(V, bool)> = None;
         for _ in 0..s.max_slides {
+            path.push(pose.position);
             let length = remaining.length();
             if length <= s.offset * 1e-3 {
                 break;
@@ -1631,7 +1796,9 @@ impl World {
                     .is_ok_and(|i| !self.bodies[i].movable())
                 && let Some(lift) = self.step_up(id, pose, rest, s, (step, hit.body), hits)?
             {
+                path.push(pose.position);
                 pose.position += lift;
+                path.push(pose.position);
                 translation += lift;
                 remaining = rest - lift;
                 last_face = None;
@@ -1713,8 +1880,14 @@ impl World {
                         .min(ceiling);
                     if wanted > s.offset * 1e-2 {
                         pushing = true;
-                        let pushed =
-                            self.push_character(hit.body, id, away * wanted, other.settings, hits)?;
+                        let pushed = self.push_character(
+                            hit.body,
+                            id,
+                            away * wanted,
+                            other.settings,
+                            hits,
+                            pushes,
+                        )?;
                         push_budget -= pushed;
                         // Follow the pushed character along the motion, keeping the gap to it.
                         let follow = (pushed * away.dot(-normal) / approach)
@@ -1737,6 +1910,8 @@ impl World {
                 }
             }
         }
+
+        path.push(pose.position);
 
         // Balanced on points with no walkable face (#603), the descent they block runs off
         // them, as a body balanced on a point falls off it: away from the points as their
@@ -1762,6 +1937,7 @@ impl World {
                         None => 1.0,
                     };
                     pose.position += escape * travel;
+                    path.push(pose.position);
                     translation += escape * travel;
                 }
             }
@@ -1784,6 +1960,7 @@ impl World {
                 && self.ground_contact_at(id, start_pose, s, hits)?
             {
                 pose.position += -up * snap;
+                path.push(pose.position);
                 translation += -up * snap;
                 support = Some(hit.body);
             } else if gap * hit.normal.dot(up) <= predict {
@@ -1797,41 +1974,35 @@ impl World {
         result.translation = translation;
         result.grounded = planar || support.is_some();
         result.support = support;
-        if pose.position != start {
-            self.place_kinematic(id, pose.position)?;
-        }
         // Walkable support is a contact facing up; only off it does the contact test run.
         result.ground_contact = result.grounded || self.ground_contact_at(id, pose, s, hits)?;
         // Kept only when it did not snap, so the pose it leaves is the one it is keyed by; a
         // move with motion only when it left the character there, pushed no one and its
         // surroundings can be told apart later (#635).
-        let kept = still.filter(|&key| StillMove::key(pose) == key);
-        let beyond = match kept {
+        let stayed = still.filter(|&key| StillMove::key(pose) == key);
+        let beyond = match stayed {
             // What the outcome's tests saw beyond the character: the support cast's reach
             // below it, the ground-contact probe's prediction all round (#633).
             Some(_) if motionless => Some(reach.max(predict)),
             Some(_) if !pushing => {
-                self.keep_blocked(id, slot, (desired, autostep), &result, hits.seen)
+                self.keep_blocked(id, (desired, autostep), result, hits.seen, blocked)
             }
             _ => None,
         };
-        self.characters.still[slot] = kept.zip(beyond).map(|(pose, _)| StillMove {
-            pose,
-            exclude,
-            generation,
-            revision,
-            support,
-            ground_contact: result.ground_contact,
-            blocked: !motionless,
+        *kept = stayed.zip(beyond).map_or(Kept::Nothing, |(pose, beyond)| {
+            let still = StillMove {
+                pose,
+                exclude,
+                generation,
+                revision,
+                support,
+                ground_contact: result.ground_contact,
+                blocked: !motionless,
+            };
+            Kept::Outcome(still, beyond)
         });
-        if let Some(beyond) = beyond.filter(|_| kept.is_some()) {
-            self.characters.still_reach = self.characters.still_reach.max(beyond);
-        }
-        // Keep the inter-character separation hint. Static penetration is checked
-        // independently from the physical pose on the next move.
-        self.characters
-            .set_clear(id, resolved.then_some(generation));
-        Ok(result)
+        *clear = resolved;
+        Ok(())
     }
 }
 

@@ -80,14 +80,15 @@ pub(super) enum Among<'a> {
     Nearby(&'a mut Nearby),
     /// The body at this storage position alone.
     One(usize),
-    /// Every body, without any bound test (the tests' exhaustive reference).
+    /// Every body, without any bound test (the tests' exhaustive reference), the bodies a move
+    /// pushed where it put them.
     #[cfg_attr(not(test), expect(dead_code))]
-    Every,
+    Every(&'a [Displaced]),
 }
 
 /// The bodies around one character move with their bounds, so its queries, which all reach
-/// about the same place, share one descent of the query tree. It holds only while no body
-/// other than the character itself moves.
+/// about the same place, share one descent of the query tree. The world does not change during
+/// the move; the bodies it pushes are kept here until it is committed.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Nearby {
     /// `list` holds every body whose bounds meet this region; `None` before the first query.
@@ -97,19 +98,59 @@ pub(super) struct Nearby {
     /// Storage position and bounds, in body order. Halfspaces, which every query tests, are
     /// left out.
     list: Vec<(u32, (V, V))>,
+    /// Bodies the move has pushed, where it put them: the world still holds them where they
+    /// stood, since a move changes nothing until it is committed.
+    displaced: Vec<Displaced>,
 }
+
+/// A body a character move pushed: its storage position, and where the move put it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Displaced {
+    index: u32,
+    position: V,
+    bounds: (V, V),
+}
+impl Displaced {
+    fn find(displaced: &[Self], index: usize) -> Option<&Self> {
+        displaced.iter().find(|d| d.index as usize == index)
+    }
+}
+
 impl Nearby {
     /// Starts a move whose queries mostly stay within `ahead`, when that is known.
     pub fn start(&mut self, ahead: Option<(V, V)>) {
         self.region = None;
         self.ahead = ahead;
+        self.displaced.clear();
     }
-    /// Another body moved.
-    pub fn moved(&mut self) {
+    /// The move puts the body `body` stored at `index` at `position`.
+    pub fn displace(&mut self, index: usize, body: &Body, position: V) {
         self.region = None;
+        let at = Displaced {
+            index: index as u32,
+            position,
+            bounds: contact::bounds(&Body {
+                position,
+                ..body.clone()
+            }),
+        };
+        match self.displaced.iter_mut().find(|d| d.index == at.index) {
+            Some(d) => *d = at,
+            None => self.displaced.push(at),
+        }
+    }
+    /// Where the move put the body stored at `index`, if it pushed it.
+    pub fn displaced(&self, index: usize) -> Option<V> {
+        Displaced::find(&self.displaced, index).map(|d| d.position)
+    }
+    /// Every body the move pushed (for [`Among::Every`]).
+    #[cfg(test)]
+    pub fn every(&self) -> Among<'_> {
+        Among::Every(&self.displaced)
     }
     pub fn capacity_bytes(&self) -> usize {
         self.list.capacity() * size_of::<(u32, (V, V))>()
+            + self.displaced.capacity() * size_of::<Displaced>()
     }
     fn holds(&self, (lo, hi): (V, V)) -> bool {
         self.region.is_some_and(|(min, max)| {
@@ -153,7 +194,7 @@ impl Default for QueryFilter {
     }
 }
 impl QueryFilter {
-    fn admits(self, body: &Body) -> bool {
+    pub(super) fn admits(self, body: &Body) -> bool {
         self.exclude != Some(body.id)
             && (self.include_sensors || !body.sensor)
             && self.layers.collides_with(body.layers)
@@ -424,14 +465,22 @@ impl World {
             )
         };
         let current = self.query_tree.current(self.bookkeeping.generation);
-        let prune = !matches!(among, Among::Every);
+        let prune = !matches!(among, Among::Every(_));
         let mut found = Candidates::default();
         let mut scan = None;
+        let mut displaced: &[Displaced] = &[];
         match among {
             // One named body is tested on its own, as it is among any candidates: each target
             // gives its hit without regard to the others.
             Among::One(index) => found.push(index as u32),
-            Among::Every => scan = Some(self.ordered_positions()),
+            Among::Every(moved) => {
+                displaced = moved;
+                scan = Some(self.ordered_positions());
+            }
+            Among::Nearby(nearby) if !current => {
+                displaced = &nearby.displaced;
+                scan = Some(self.stale_tree_scan());
+            }
             _ if !current => scan = Some(self.stale_tree_scan()),
             Among::Tree => {
                 gather(reach(), &mut |index| found.push(index));
@@ -450,9 +499,13 @@ impl World {
                         .map_or((lo, hi), |(min, max)| (min.min(lo), max.max(hi)));
                     let list = &mut nearby.list;
                     list.clear();
+                    let moved = &nearby.displaced;
                     gather(region, &mut |index| {
-                        list.push((index, self.bodies[index as usize].cached_bounds));
+                        if Displaced::find(moved, index as usize).is_none() {
+                            list.push((index, self.bodies[index as usize].cached_bounds));
+                        }
                     });
+                    list.extend(moved.iter().map(|d| (d.index, d.bounds)));
                     if self.storage_sorted() {
                         list.sort_unstable_by_key(|&(index, _)| index);
                     } else {
@@ -475,13 +528,26 @@ impl World {
                     self.push_halfspaces(&mut found);
                     found.sort_by_order(&self.bodies);
                 }
+                displaced = &nearby.displaced;
             }
         }
         let count = scan.as_ref().map_or(found.len(), Vec::len);
         for n in 0..count {
-            let target = &self.bodies[scan
+            let index = scan
                 .as_ref()
-                .map_or_else(|| found.get(n) as usize, |scan| scan[n])];
+                .map_or_else(|| found.get(n) as usize, |scan| scan[n]);
+            let pushed;
+            let target = match Displaced::find(displaced, index) {
+                None => &self.bodies[index],
+                Some(d) => {
+                    pushed = Body {
+                        position: d.position,
+                        cached_bounds: d.bounds,
+                        ..self.bodies[index].clone()
+                    };
+                    &pushed
+                }
+            };
             stats.bodies_visited += 1;
             let left_out = match asker {
                 Asker::Public => false,

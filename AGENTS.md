@@ -39,7 +39,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings   # crate, oracle, demo-wasm
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
-cargo test --workspace --locked --features physics-engine/checkpoints
+cargo test --workspace --locked --features physics-engine/checkpoints,physics-engine/parallel
 cargo test --locked --features checkpoints,indexed-storage   # every suite on BodyStorage::Indexed
 bash scripts/build-pages.sh                  # Pages build + WASM smoke test
 bash scripts/cross-target-wasm.sh            # pinned state hash of tests/cross_target_hash.rs on WASM (also run by build-pages.sh)

@@ -403,7 +403,7 @@ fn fixed_body_churn_after_the_wide_tree_is_built_matches_exhaustive() {
                 None,
                 (QueryFilter::default(), Asker::Public),
                 &mut reference,
-                Among::Every,
+                Among::Every(&[]),
             )
             .unwrap();
             assert_eq!(overlaps, reference, "round {round} overlap {i}");

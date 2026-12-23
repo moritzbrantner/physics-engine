@@ -282,8 +282,8 @@ and `CharacterMove::exclude`, as the consumers' `move_shape` filters do today.
 ## Characters
 
 `add_character(id, CharacterSettings)` makes an external (kinematic) upright capsule body a
-character. `move_characters(&[CharacterMove], &mut Vec<CharacterMoveResult>)` is the only move
-primitive: collide-and-slide that keeps `offset` to every surface it touches, then a grounded
+character. `move_characters(&[CharacterMove], &mut Vec<CharacterMoveResult>)` and its parallel
+variant (below) are the only move primitives, over one solver: collide-and-slide that keeps `offset` to every surface it touches, then a grounded
 test against walkable static support: like Rapier's ground prediction, support within `offset`
 plus 5 cm (in `length_unit`, measured along the ground's normal as Rapier's contact distance)
 makes the character grounded without moving it, and a character
@@ -355,8 +355,8 @@ have made is no longer reported.
 `CharacterSettings::plane: Some(height)` makes a planar character: it moves only horizontally
 at its height, needs no floor collider and is always grounded with `support` `None`.
 Depenetration leaves static and kinematic bodies, not other characters.
-Moves run once each in body order (keyed by key, then keyless by creation), independent of
-the order of the slice; each sees the earlier movers at their new positions, and `out[i]` is
+`move_characters` runs the moves once each in body order (keyed by key, then keyless by
+creation), independent of the order of the slice; each sees the earlier movers at their new positions, and `out[i]` is
 the result of `moves[i]`. Characters of a batch that overlap each other are first separated
 horizontally, half each (a character overlapping one outside the batch moves the whole way);
 that separation is part of `depenetration`. A character blocked head-on by another character
@@ -446,6 +446,22 @@ character) bodies, `set_kinematic_position`, `set_next_kinematic_pose` and steps
 A query result that admits only static bodies, from a pose the caller holds, stands while it is
 unchanged (MMORPG's `probe_ground_gap` and `grounded()`). Compare revisions of one world only:
 `World::new` and a checkpoint restore start at 0.
+
+`move_characters_parallel` takes the same moves and gives the same kind of results, but resolves
+every character against the others where they stood when the batch began, so the moves can be
+found on several threads. They are then committed in body order. A move is found again, against
+the new positions and together with all others left over, when a character committed before it
+would come within nine tenths of `offset` of its path (or closer than it already was), or when
+its character, or one it pushes, was itself pushed or moved in the meantime. After a few such
+rounds the last ones run one after another. So characters never pass through each other or trade
+places, overlap only where one was placed on another or pushed out of scenery into it, and then
+separate as in a sequential batch. The result is a function of the world and the moves, bit for
+bit: the same for any thread count, any order of `moves` (one per character) and any insertion
+order of keyed bodies, natively and on WASM (a crowd's hash is pinned on both). The difference
+from `move_characters` is only where characters meet: a follower touching the one ahead sees it
+where it was, not already gone. The opt-in `parallel` feature finds the moves on the current
+rayon thread pool; without it, and with `work-counters`, the same rounds run on the calling
+thread. Use one of the two calls consistently where results must match (server and client).
 
 ## Persistent projectile CCD
 

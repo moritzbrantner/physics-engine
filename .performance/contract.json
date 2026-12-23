@@ -1225,6 +1225,138 @@
       ]
     },
     {
+      "id": "move-characters-parallel-crowd",
+      "description": "One World::move_characters_parallel batch of the crowds of `move-characters-crowd`. Its moves are found one after another here, since the counters count per thread; the work is the same on any number of threads.",
+      "publicContract": "physics_engine::approximate::World::move_characters_parallel",
+      "dimensions": {
+        "characters": {
+          "description": "characters in the batch"
+        },
+        "density": {
+          "description": "characters per cluster; each reaches the others of its cluster"
+        }
+      },
+      "scalePoints": [
+        {
+          "characters": 8,
+          "density": 4
+        },
+        {
+          "characters": 16,
+          "density": 4
+        },
+        {
+          "characters": 32,
+          "density": 4
+        },
+        {
+          "characters": 64,
+          "density": 4
+        },
+        {
+          "characters": 128,
+          "density": 4
+        },
+        {
+          "characters": 32,
+          "density": 1
+        },
+        {
+          "characters": 32,
+          "density": 2
+        },
+        {
+          "characters": 32,
+          "density": 8
+        },
+        {
+          "characters": 32,
+          "density": 16
+        },
+        {
+          "characters": 139,
+          "density": 64
+        }
+      ],
+      "metrics": [
+        {
+          "name": "neighbours-in-reach",
+          "unit": "pairs",
+          "signal": "custom",
+          "notes": "The fixture's geometry, not engine work: ordered (mover, other) pairs whose swept bounds overlap, characters x (density - 1) by construction (asserted up to density 16). It makes the density dimension the neighbour count the bounds below are stated in.",
+          "growth": [
+            {
+              "dimension": "characters",
+              "bound": "linear"
+            },
+            {
+              "dimension": "density",
+              "bound": "linear"
+            }
+          ]
+        },
+        {
+          "name": "exact-tests",
+          "unit": "tests",
+          "signal": "operation-count",
+          "notes": "O(m \u00b7 k), as in the sequential batch: each move's casts test the movers its swept bounds reach (32, 48, 80, 316, 656 at density 1, 2, 4, 8, 16; 5059 for MMORPG's 139 movers in fights of 64). A mover that runs into one committed before it in the same round is found again, so a press costs up to 1.4 times the sequential tests; looser ranks cost less, since each mover sees the others where they stood.",
+          "budget": {
+            "max": 6144
+          },
+          "growth": [
+            {
+              "dimension": "characters",
+              "bound": "linear"
+            },
+            {
+              "product": [
+                {
+                  "dimension": "characters",
+                  "bound": "linear"
+                },
+                {
+                  "dimension": "density",
+                  "bound": "linear"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "tree-nodes",
+          "unit": "nodes",
+          "signal": "operation-count",
+          "notes": "As in the sequential batch, plus one descent of the moving-body tree per committed mover to look for others that moved near its path (50, 137 and 283 per mover in all at density 1, 16 and 64, against 35, 112 and 239).",
+          "budget": {
+            "max": 65536
+          },
+          "growth": [
+            {
+              "product": [
+                {
+                  "dimension": "characters",
+                  "bound": "linear"
+                },
+                {
+                  "dimension": "density",
+                  "bound": "linear"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "full-scan-bodies",
+          "unit": "bodies",
+          "signal": "operation-count",
+          "budget": {
+            "max": 0
+          },
+          "notes": "Bodies visited through the O(n) stale-tree fallback scan, or characters marked for an overlap re-check by it, totalled over every query of a point (#414). Every public mutator keeps the query tree current and every step ends with a sync, so queries never take it; the fallback stays only as a debug-asserted safety net."
+        }
+      ]
+    },
+    {
       "id": "move-characters-still",
       "description": "Zero-motion World::move_characters batches of characters standing on the town's boxes (one per box, non-planar), with nothing static changed since the previous batch: a repeated batch, then the first batch after a World::step.",
       "publicContract": "physics_engine::approximate::World::move_characters",
