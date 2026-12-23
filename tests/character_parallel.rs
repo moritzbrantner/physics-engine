@@ -76,16 +76,15 @@ fn a_dense_crowd_stays_apart_and_out_of_the_scenery() {
                 "tick {tick}: characters overlap by {overlap}"
             );
         }
-        // A step's edge or a slope may hold a character that was separated or snapped onto it
-        // by millimetres until its next move pushes it out, again as after a sequential batch.
+        // Up to rounding, a fifth of the offset.
         let embedded = embedded(&crowd);
         assert!(
-            embedded < 0.01,
+            embedded < 5e-4,
             "tick {tick}: {embedded} inside the scenery"
         );
     }
     assert!(pushed > 1000, "{pushed} pushes");
-    assert!(stepped > 10, "{stepped} steps");
+    assert!(stepped > 5, "{stepped} steps");
     assert!(touching > 200, "{touching} ticks with characters in touch");
 }
 

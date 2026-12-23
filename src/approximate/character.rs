@@ -1372,16 +1372,25 @@ impl World {
             }
             None => max_height,
         };
-        let lift = up * (max_height - fall);
-        let nudge = forward * forward.dot(rest - lift).min(min_width).max(0.0);
-        Ok(Some(lift + nudge))
+        if max_height - fall <= s.offset * 1e-2 {
+            // Nothing to step onto: the character only clips the obstacle's corner, and slides
+            // around it rather than through it (#650).
+            return Ok(None);
+        }
+        // The top was measured `min_width` ahead; where the character ends up, nearer the edge,
+        // the step may still be higher.
+        let nudge = forward * forward.dot(rest).min(min_width).max(0.0);
+        lifted.position += nudge;
+        let fall = self.free_drop(id, lifted, fall, s.offset, hits, Wants::All)?;
+        Ok(Some(up * (max_height - fall) + nudge))
     }
 
     /// The nearest static surface below `pose` within `reach` that a downward cast runs into
     /// and whose normal points up by at least `min_up` on a walkable feature (a mesh point or
     /// ridge whose faces are all too steep is none, #603). Too-steep surfaces met first (a steep
     /// ramp's face at its foot) are passed over, as Rapier's consumers recast past them, so the
-    /// floor beneath still supports the character (#395).
+    /// floor beneath still supports the character (#395); the second value tells whether any was,
+    /// so that the way down to the support is not free (#650).
     fn support_hit(
         &self,
         id: BodyId,
@@ -1389,16 +1398,51 @@ impl World {
         reach: Real,
         min_up: Real,
         hits: &mut Hits,
-    ) -> Result<Option<QueryHit>, Error> {
+    ) -> Result<Option<(QueryHit, bool)>, Error> {
         let displacement = -V::Y * reach;
         self.cast_hits(id, pose, displacement, hits, Wants::Static)?;
         let cast = ShapeCast::new(pose, displacement);
-        Ok(hits.iter().find_map(|h| {
-            ((h.starts_overlapping || h.normal.dot(displacement) < 0.0)
-                && self.index(h.body).is_ok_and(|i| is_static(&self.bodies[i])))
-            .then(|| self.support_from(h, cast, min_up))
-            .flatten()
+        let mut passed = false;
+        Ok(hits.iter().filter(|h| self.stops_descent(h)).find_map(|h| {
+            // A terrain's support lies no farther down than its steep face met first.
+            let support = self.support_from(h, cast, min_up);
+            passed |= support.is_none();
+            support.map(|support| (support, passed))
         }))
+    }
+
+    /// Whether `hit` of a downward cast is static and in the way.
+    fn stops_descent(&self, hit: &QueryHit) -> bool {
+        (hit.starts_overlapping || hit.normal.1 > 0.0)
+            && self
+                .index(hit.body)
+                .is_ok_and(|i| is_static(&self.bodies[i]))
+    }
+
+    /// How far of `drop` character `id` can go straight down from `pose` until its gap to some
+    /// solid surface, however steep, closes to `offset`. `wants` may leave out all but static
+    /// bodies.
+    fn free_drop(
+        &self,
+        id: BodyId,
+        mut pose: QueryPose,
+        drop: Real,
+        offset: Real,
+        hits: &mut Hits,
+        wants: Wants,
+    ) -> Result<Real, Error> {
+        if let Shape::Capsule { radius, .. } = &mut pose.shape {
+            *radius += offset;
+        }
+        self.cast_hits(id, pose, -V::Y * drop, hits, wants)?;
+        // A wall beside the character, at the offset too, is not in its way.
+        Ok(hits
+            .iter()
+            .find(|h| {
+                h.normal.1 * drop > offset * 1e-3
+                    && self.index(h.body).is_ok_and(|i| !self.bodies[i].movable())
+            })
+            .map_or(drop, |h| h.fraction * drop))
     }
 
     /// The walkable support a straight-down support cast `cast` found in its `hit`, as a
@@ -1947,7 +1991,7 @@ impl World {
         // within the prediction counts as support without moving the character (as in Rapier).
         if planar {
             // The plane is the support.
-        } else if let Some(hit) = self.support_hit(id, pose, reach, min_up, hits)? {
+        } else if let Some((hit, passed)) = self.support_hit(id, pose, reach, min_up, hits)? {
             let gap = hit.fraction * reach;
             let snap = gap - s.offset;
             // As Rapier: a move that started in ground contact (Rapier's grounded, a step's
@@ -1959,9 +2003,18 @@ impl World {
                 && s.snap_to_ground.is_some_and(|reach| snap <= reach)
                 && self.ground_contact_at(id, start_pose, s, hits)?
             {
-                pose.position += -up * snap;
-                path.push(pose.position);
-                translation += -up * snap;
+                // A surface too steep to stand on that is met first (a step's edge) still stops
+                // the character, as it stops Rapier's snap (#650); the ground keeps it grounded.
+                let snap = if passed {
+                    self.free_drop(id, pose, snap, s.offset, hits, Wants::Static)?
+                } else {
+                    snap
+                };
+                if snap > s.offset * 1e-2 {
+                    pose.position += -up * snap;
+                    path.push(pose.position);
+                    translation += -up * snap;
+                }
                 support = Some(hit.body);
             } else if gap * hit.normal.dot(up) <= predict {
                 // Rapier measures the prediction along the contact normal, not vertically: on
