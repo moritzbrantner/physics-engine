@@ -1724,6 +1724,8 @@ impl World {
         // The static surface the slide met last, if the last hit was one, and whether it was too
         // steep to stand on.
         let mut last_face: Option<(V, bool)> = None;
+        // Whether the slide has followed a crease of two such surfaces.
+        let mut creased = false;
         for _ in 0..s.max_slides {
             path.push(pose.position);
             let length = remaining.length();
@@ -1888,9 +1890,11 @@ impl World {
             // under (mmorpg#1660). The slide along this one runs back into the last, whose slide
             // ran into this one, so bouncing between them wears the motion down to nothing
             // within `max_slides` although the crease they meet in is free. The slide follows
-            // that crease line instead, keeping its offset to both, and as on either face never
-            // rises along it unless the intent does. Faces within `CREASE_SIN` of one another
-            // (coplanar triangles) are one face.
+            // that crease line instead, keeping its offset to both. Between two steep faces, as
+            // on either one, it never rises along the line unless the intent does; where one is
+            // walkable ground the line runs along that ground, and the character walks up it
+            // beside the steep face as it would without one (#653). Faces within `CREASE_SIN`
+            // of one another (coplanar triangles) are one face.
             let face =
                 (!planar && !self.characters.contains(hit.body)).then_some((normal, !walkable));
             if let (Some((last, last_steep)), Some((face, face_steep))) = (last_face, face)
@@ -1901,13 +1905,21 @@ impl World {
             {
                 let line = line.unit();
                 let along = line * rest.dot(line);
-                remaining = if along.dot(up) > 0.0 && desired.dot(up) <= 0.0 {
+                let climbs = along.dot(up) > 0.0 && desired.dot(up) <= 0.0;
+                remaining = if last_steep && face_steep && climbs {
                     V::ZERO
                 } else {
                     along
                 };
                 // The next cast leans off both faces, not into the last one.
                 leaving = last + face;
+                creased = true;
+            }
+            // A crease that runs into a third face ends in a corner. The slide along that face
+            // leads back out against the intent, and the next move's back in, so the character
+            // would never come to rest there (#653): it stops in the corner instead.
+            if creased && face.is_some() && remaining.dot(desired) < 0.0 {
+                remaining = V::ZERO;
             }
             last_face = face;
             if let Some(other) = self.characters.get(hit.body) {

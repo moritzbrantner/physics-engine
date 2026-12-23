@@ -301,6 +301,26 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_uphill_beside_a_wall_agrees() {
+        // physics-engine#653: up a 20° ramp, pressing into the wall beside it. The crease of
+        // ramp and wall rises, and the character walks on up it.
+        let geometry = Geometry {
+            wedges: vec![([0.0, 1.0, 0.0], [2.747, 1.0, 5.0])],
+            boxes: vec![([0.0, 2.0, 2.0], [5.0, 4.0, 1.0])],
+            ..Geometry::default()
+        };
+        let c = Controller::default();
+        let (at, desired) = ([1.0, 1.459, 0.69], [-0.08, 0.0, 0.05]);
+        let (r, e) = (
+            rapier(&geometry, c, at, desired),
+            engine(&geometry, c, at, desired),
+        );
+        // Rapier's slide loses a little of the pace between the two faces, the engine's none.
+        assert!(close(r, e, 1e-2), "rapier {r:?}, engine {e:?}");
+        assert!(e.translation[0] < -0.06, "{e:?}");
+    }
+
+    #[test]
     fn a_step_edge_move_agrees() {
         // The ARPG stairs case (physics-engine#356/#357): a 0.205 m step edge, mid-climb.
         let geometry = Geometry {
