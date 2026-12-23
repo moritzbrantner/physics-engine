@@ -32,6 +32,11 @@ impl Vector {
     pub fn finite(self) -> bool {
         self.0.is_finite() && self.1.is_finite() && self.2.is_finite()
     }
+    /// Every component is finite and smaller than `limit` in magnitude (`limit` may be
+    /// infinite): a NaN fails every comparison.
+    pub(crate) fn within(self, limit: Real) -> bool {
+        (self.0.abs() < limit) & (self.1.abs() < limit) & (self.2.abs() < limit)
+    }
     pub fn abs(self) -> Self {
         Self(self.0.abs(), self.1.abs(), self.2.abs())
     }

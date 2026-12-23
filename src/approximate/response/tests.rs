@@ -313,3 +313,20 @@ fn naturally_parked_contact_wake_applies_pending_load_once() {
     assert_eq!(b.force, Vector::ZERO);
     assert_eq!(b.torque, Vector::ZERO);
 }
+
+/// The spelled-out levers are the inverse inertia applied to `r × e` for each unit vector.
+#[test]
+fn levers_match_the_turn_of_each_unit_impulse() {
+    let mut body = Body::fixture(1, Shape::Box(Vector(0.4, 0.1, 0.25)), Vector::ZERO, 3.0);
+    let r = Vector(0.3, -0.7, 1.1);
+    for locked in [false, true] {
+        for k in 0..100 {
+            let t = k as Real * 0.37;
+            body.orientation = Quaternion(libm::sinf(t), 0.3, libm::cosf(t), 0.8).normalized();
+            body.rotation_locked = locked;
+            let response = PreparedResponse::new(&body, &mut Report::default());
+            let expected = [Vector::X, Vector::Y, Vector::Z].map(|e| response.turn(r.cross(e)));
+            assert_eq!(response.levers(r), expected);
+        }
+    }
+}

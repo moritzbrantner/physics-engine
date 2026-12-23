@@ -72,6 +72,32 @@ impl PreparedResponse {
         let [x, y, z] = self.world_inverse_inertia;
         Vector(x.dot(v), y.dot(v), z.dot(v))
     }
+
+    /// `turn(r × e)` for `e` along X, Y and Z, without the products with the units' zeros.
+    #[inline]
+    pub fn levers(self, r: Vector) -> [Vector; 3] {
+        if !self.spin {
+            return [Vector::ZERO; 3];
+        }
+        let [x, y, z] = self.world_inverse_inertia;
+        [
+            Vector(
+                x.1 * r.2 - x.2 * r.1,
+                y.1 * r.2 - y.2 * r.1,
+                z.1 * r.2 - z.2 * r.1,
+            ),
+            Vector(
+                x.2 * r.0 - x.0 * r.2,
+                y.2 * r.0 - y.0 * r.2,
+                z.2 * r.0 - z.0 * r.2,
+            ),
+            Vector(
+                x.0 * r.1 - x.1 * r.0,
+                y.0 * r.1 - y.1 * r.0,
+                z.0 * r.1 - z.1 * r.0,
+            ),
+        ]
+    }
 }
 
 #[cfg(test)]

@@ -1797,10 +1797,17 @@ impl World {
         }
         debug_assert!(candidates.windows(2).all(|w| w[0] != w[1]));
         // Bodies joined by a revolute joint without contacts never touch (#568).
-        if self.joints.any_contacts_disabled() {
-            let (bodies, joints) = (&self.bodies, &self.joints);
-            candidates
-                .retain(|&(i, j)| !joints.contacts_disabled(bodies[i].order, bodies[j].order));
+        // Both lists are in pair order: walked together, O(joints) like their rows.
+        let mut joined = self.joints.no_contact();
+        if !joined.is_empty() {
+            let bodies = &self.bodies;
+            candidates.retain(|&(i, j)| {
+                let pair = (bodies[i].order, bodies[j].order);
+                while joined.first().is_some_and(|p| *p < pair) {
+                    joined = &joined[1..];
+                }
+                joined.first() != Some(&pair)
+            });
         }
         let narrow = super::narrow::Narrow {
             scene: &self.scene,
@@ -1861,11 +1868,11 @@ impl World {
                     continue;
                 }
                 report.narrow_tests += 1;
-                let approach = |b: &Body| {
+                let approach = |b: &Body, radius: Real| {
                     (-b.velocity.dot(n)).max(0.0) * interval
                         + (-step_drift(b, self.scene.gravity, gain).dot(n)).max(0.0)
                         + b.medium_reach(self.scene.gravity, gain, lookahead)
-                        + b.angular_velocity.length() * b.shape.radius() * interval
+                        + b.angular_velocity.length() * radius * interval
                 };
                 let (i, j) = if a.order < b.order {
                     (plane, k)
@@ -1882,7 +1889,7 @@ impl World {
                         if let Some(mut m) = contact::halfspace(
                             x,
                             y,
-                            self.scene.contact_slop + approach(&child),
+                            self.scene.contact_slop + approach(&child, child.shape.radius()),
                             interval,
                         ) {
                             for p in &mut m.points {
@@ -1898,13 +1905,14 @@ impl World {
                     }
                     continue;
                 }
-                let approach = approach(b);
-                if let Some(m) = contact::halfspace(
-                    &self.bodies[i],
-                    &self.bodies[j],
-                    self.scene.contact_slop + approach,
-                    interval,
-                ) {
+                let radius = b.shape.radius();
+                let margin = self.scene.contact_slop + approach(b, radius);
+                if contact::clear_of_plane(a, n, b, radius, margin) {
+                    continue;
+                }
+                if let Some(m) =
+                    contact::halfspace(&self.bodies[i], &self.bodies[j], margin, interval)
+                {
                     push(out, (i, j, m), &mut self.bookkeeping.work);
                 }
             }
