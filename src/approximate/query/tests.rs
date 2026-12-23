@@ -314,3 +314,101 @@ fn grazing_queries_match_exhaustive_ones_far_from_the_origin() {
     }
     assert!(hits > 500, "{hits} hits");
 }
+
+/// A move skips a body on the strength of a contact already found: the gap a motion keeps
+/// along the starting contact's normal ([`motion_stays_clear`]), and the plane the body was
+/// behind for an earlier pose of the same capsule ([`Plane::clears`]). Neither may skip one the
+/// geometry kernels hit, near or far from the origin, for motions along the surface included.
+#[test]
+fn a_known_contact_never_hides_a_hit() {
+    let mut seed = 0x657_2026_1223;
+    let mut unit = |scale: Real| {
+        let mut one = || (next(&mut seed) >> 32) as Real / u32::MAX as Real * 2.0 - 1.0;
+        V(one(), one(), one()) * scale
+    };
+    let (mut cleared, mut swept_misses, mut hits) = (0, 0, 0);
+    let (mut behind_plane, mut apart) = (0, 0);
+    for round in 0..60_000_u64 {
+        let origin = V(1.0, 0.1, -1.0) * [0.0, 100.0, 16_000.0][round as usize % 3];
+        let turned = |shape, position, by: V| {
+            let mut body = Body::fixture(1, shape, position, 0.0);
+            let length = libm::sqrtf(1.0 + by.dot(by));
+            body.orientation =
+                Quaternion(by.0 / length, by.1 / length, by.2 / length, 1.0 / length);
+            body
+        };
+        let target = turned(shape(round / 4), origin, unit(1.0));
+        let start = origin + unit(2.0);
+        let mut query = turned(shape(round), start, unit(1.0));
+        let mut stats = QueryStats::default();
+        let initial = current(&query, &target, &mut stats).unwrap();
+        // Half the motions run along the surface, leaning in or out of it by little.
+        let mut displacement = unit(1.5);
+        if round % 2 == 0 {
+            let n = initial.normal;
+            let lean = unit(1.0).0 * [1e-7, 1e-5, 1e-3][(round / 2) as usize % 3];
+            displacement -= n * (displacement.dot(n) - lean);
+            query.position += n * (initial.separation * 0.999);
+        }
+        let start = query.position;
+        let initial = current(&query, &target, &mut stats).unwrap();
+        // A quarter of them end within rounding of where they would touch.
+        if round % 4 == 1 {
+            let n = initial.normal;
+            let touch = initial.separation * (1.0 + unit(1.0).0 * 1e-6);
+            displacement = n * touch;
+        }
+        let sweep = |query: &Body, displacement| {
+            let mut work = PrimitiveWork3::default();
+            primitive::snapshot_sweep(query, &target, displacement, 128, &mut work).unwrap()
+        };
+        if initial.separation > 0.0 {
+            let hit = sweep(&query, displacement);
+            let clear = motion_stays_clear(&initial, displacement, &query, &target);
+            assert!(!(clear && hit.is_some()), "round {round}: {hit:?}");
+            cleared += u32::from(clear);
+            swept_misses += u32::from(hit.is_none());
+            hits += u32::from(hit.is_some());
+        }
+
+        let cast = ShapeCast::new(
+            QueryPose {
+                shape: query.shape,
+                position: start,
+                orientation: query.orientation,
+            },
+            displacement,
+        );
+        let mut plane = None;
+        let _ = primitive_hit(
+            &mut query,
+            start,
+            &target,
+            Some(cast),
+            displacement,
+            &mut stats,
+            &mut plane,
+        );
+        let Some(plane) = plane else { continue };
+        // Another query of the move: a little farther on, slightly inflated, another way.
+        query.position = start + unit(0.3);
+        if let Shape::Capsule { radius, .. } = &mut query.shape {
+            *radius += 0.01;
+        }
+        let displacement = unit(0.5);
+        let capsule = super::super::terrain::capsule_of(&query).unwrap();
+        let contact = current(&query, &target, &mut stats).unwrap();
+        let missed = contact.separation > 0.0 && sweep(&query, displacement).is_none();
+        let clears = plane.clears(capsule, displacement);
+        assert!(missed || !clears, "round {round}: {contact:?}");
+        behind_plane += u32::from(clears);
+        apart += u32::from(missed);
+    }
+    assert!(hits > 3_000, "{hits} hits");
+    // Most misses need no sweep, and many no exact test at all.
+    assert!(
+        cleared * 10 > swept_misses * 7,
+        "{cleared} of {swept_misses}"
+    );
+    assert!(behind_plane * 2 > apart, "{behind_plane} of {apart}");
+}
