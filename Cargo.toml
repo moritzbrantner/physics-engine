@@ -9,6 +9,12 @@ default-members = ["."]
 [profile.dev]
 opt-level = 1
 
+# For the edit loop on one test file: `cargo test --profile quick --test joints` builds several
+# times faster than `dev`. Slow suites such as `character_parallel` still want `dev`.
+[profile.quick]
+inherits = "dev"
+opt-level = 0
+
 [package]
 name = "physics-engine"
 version = "0.1.0"

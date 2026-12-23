@@ -3297,7 +3297,7 @@
           "name": "impacts",
           "unit": "contacts",
           "signal": "operation-count",
-          "notes": "Admitted closing impacts <=8n, asserted per sample by the test; measured 12/62/136/268/533. Fixed ceiling 8*128 covers declared n<=128 points only. Coupled trajectories change the output with size (12\u219262 exceeds doubling), so no fitted linear growth claim.",
+          "notes": "Admitted closing impacts <=8n, asserted per sample by the test; measured 12/62/136/267/537. Fixed ceiling 8*128 covers declared n<=128 points only. Coupled trajectories change the output with size (12\u219262 exceeds doubling), so no fitted linear growth claim.",
           "budget": {
             "max": 1024
           }
