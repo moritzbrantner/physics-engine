@@ -159,13 +159,14 @@ impl Joints {
         self.no_contact.sort_unstable();
         self.no_contact.dedup();
     }
-    /// Whether the broad phase drops contacts between the bodies with orders `a < b`.
+    /// Whether the bodies with orders `a < b` are joined without contacts.
     #[inline]
     pub(super) fn contacts_disabled(&self, a: Order, b: Order) -> bool {
         self.no_contact.binary_search(&(a, b)).is_ok()
     }
-    pub(super) fn any_contacts_disabled(&self) -> bool {
-        !self.no_contact.is_empty()
+    /// The body pairs joined without contacts, in pair order.
+    pub(super) fn no_contact(&self) -> &[(Order, Order)] {
+        &self.no_contact
     }
     /// Saves the impulses a step may change (O(joints), nothing without joints).
     pub fn begin(&mut self, warm_start: bool) {

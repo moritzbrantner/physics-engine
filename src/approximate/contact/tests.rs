@@ -320,3 +320,45 @@ fn sphere_sphere_sweeps_use_shared_analytic_first_contact() {
     let near_miss = swept(&moving, &target, 1.0, 0.0, &mut GeometryStats::default()).unwrap();
     assert!(near_miss.is_none());
 }
+
+/// The bounding-sphere test before a half-space contact only drops bodies the contact would
+/// find no point for, near the origin and far from it, right at the margin included.
+#[test]
+fn a_body_clear_of_the_plane_has_no_halfspace_contact() {
+    let shapes = [
+        Shape::Sphere(0.4),
+        Shape::capsule(0.5, 0.25),
+        Shape::Box(V(0.7, 0.2, 0.4)),
+        Shape::Wedge(V(0.3, 0.6, 0.5)),
+    ];
+    let unit = |k: usize, n: usize| ((k * n) % 199) as Real / 99.0 - 1.0;
+    let (mut clear, mut touching) = (0, 0);
+    for k in 0..20_000 {
+        let turn = |s: usize| {
+            Quaternion(
+                unit(k, 37 + s),
+                unit(k, 53 + s),
+                unit(k, 71 + s),
+                unit(k, 89 + s) + 1.5,
+            )
+            .normalized()
+        };
+        let far = [0.0, 100.0, 1e5][k % 3];
+        let mut plane = Body::fixture(1, Shape::HalfSpace, V(far, -far, far), 0.0);
+        plane.orientation = turn(1);
+        let n = plane.orientation.rotate(V::Y);
+        let shape = shapes[k % 4];
+        let (radius, margin) = (shape.radius(), 0.05 * unit(k, 113).abs());
+        // Within rounding of the boundary half of the time, and up to 0.2 either way.
+        let height = radius + margin + unit(k, 131) * [1e-6, 0.2][k / 4 % 2];
+        let mut body = Body::fixture(2, shape, plane.position + n * height, 1.0);
+        body.orientation = turn(2);
+        if clear_of_plane(&plane, n, &body, radius, margin) {
+            clear += 1;
+            assert!(halfspace(&plane, &body, margin, 0.01).is_none(), "{body:?}");
+        } else {
+            touching += usize::from(halfspace(&plane, &body, margin, 0.01).is_some());
+        }
+    }
+    assert!(clear > 2_000 && touching > 2_000, "{clear} {touching}");
+}

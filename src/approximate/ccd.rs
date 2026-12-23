@@ -917,7 +917,7 @@ impl World {
             } else {
                 (other.order, probe.order)
             };
-            if self.joints.any_contacts_disabled() && self.joints.contacts_disabled(lo, hi) {
+            if self.joints.contacts_disabled(lo, hi) {
                 continue;
             }
             crate::work::add(crate::work::Counter::CcdPairs, 1);

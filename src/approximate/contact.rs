@@ -656,6 +656,15 @@ fn sphere_sphere(a: &Body, b: &Body, ra: Real, rb: Real, margin: Real) -> Option
     })
 }
 
+/// Whether `body`'s bounding sphere (`radius`) is farther than `margin` above `plane` (unit normal `n`), so
+/// [`halfspace`] has no point to give. The pad covers the rounding of both computations, as in
+/// [`bounds`]: a point the contact would keep is never dropped.
+pub(super) fn clear_of_plane(plane: &Body, n: V, body: &Body, radius: Real, margin: Real) -> bool {
+    let offset = body.position - plane.position;
+    let size = 1.0 + offset.abs().max_component() + body.position.abs().max_component() + radius;
+    offset.dot(n) - radius > margin + 64.0 * Real::EPSILON * size
+}
+
 /// Rigid contact of a primitive with a static halfspace, one of `a` and `b` (pair order).
 /// The plane's outward normal is its local +Y. Support points of the primitive within
 /// `margin` of the plane become contact points, at most the four deepest (ties by vertex
