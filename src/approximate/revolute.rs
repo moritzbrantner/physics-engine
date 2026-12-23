@@ -291,11 +291,10 @@ fn wrap(x: Real) -> Real {
     y.clamp(-PI, PI)
 }
 
-/// The joint angle and the world axis for bodies at the given orientations.
-fn angle(joint: &RevoluteJoint, a: super::Quaternion, b: super::Quaternion) -> (Real, Vector) {
-    let axis = a.rotate(joint.axis_a);
+/// The joint angle for bodies at the given orientations, `axis` being `a`'s axis in the world.
+fn angle(joint: &RevoluteJoint, a: super::Quaternion, b: super::Quaternion, axis: Vector) -> Real {
     let (ra, rb) = (a.rotate(joint.reference_a), b.rotate(joint.reference_b));
-    (libm::atan2f(ra.cross(rb).dot(axis), ra.dot(rb)), axis)
+    libm::atan2f(ra.cross(rb).dot(axis), ra.dot(rb))
 }
 
 /// Velocity of a body for the joint rows: immovable geometry contributes none.
@@ -407,7 +406,8 @@ impl World {
             &self.bodies[self.index(record.joint.a).ok()?],
             &self.bodies[self.index(record.joint.b).ok()?],
         );
-        let (angle, axis) = angle(&record.joint, a.orientation, b.orientation);
+        let axis = a.orientation.rotate(record.joint.axis_a);
+        let angle = angle(&record.joint, a.orientation, b.orientation, axis);
         let rate = (velocities(b).1 - velocities(a).1).dot(axis);
         Some(RevoluteState {
             angle,
@@ -439,7 +439,7 @@ impl World {
             let (Ok(i), Ok(j)) = (self.index(r.joint.a), self.index(r.joint.b)) else {
                 continue;
             };
-            let response = [self.responses[i], self.responses[j]];
+            let response = [&self.responses[i], &self.responses[j]];
             let write = [
                 response[0].inverse_mass > 0.0,
                 response[1].inverse_mass > 0.0,
@@ -452,18 +452,17 @@ impl World {
             let ra = a.orientation.rotate(joint.anchor_a);
             let rb = b.orientation.rotate(joint.anchor_b);
             let inverse_mass = [response[0].inverse_mass, response[1].inverse_mass];
-            let units = [Vector::X, Vector::Y, Vector::Z];
-            let lever = [
-                units.map(|e| response[0].turn(ra.cross(e))),
-                units.map(|e| response[1].turn(rb.cross(e))),
-            ];
+            let lever = [response[0].levers(ra), response[1].levers(rb)];
             // Effective mass of the anchor block: K p = (1/ma + 1/mb) p + Σ (I⁻¹ (r × p)) × r.
-            let column = |k: usize| {
-                units[k] * (inverse_mass[0] + inverse_mass[1])
-                    + lever[0][k].cross(ra)
-                    + lever[1][k].cross(rb)
+            let mass = inverse_mass[0] + inverse_mass[1];
+            let column = |unit: Vector, k: usize| {
+                unit * mass + lever[0][k].cross(ra) + lever[1][k].cross(rb)
             };
-            let Some(linear_inverse) = inverse3([column(0), column(1), column(2)]) else {
+            let Some(linear_inverse) = inverse3([
+                column(Vector::X, 0),
+                column(Vector::Y, 1),
+                column(Vector::Z, 2),
+            ]) else {
                 continue;
             };
             let error = (b.position + rb) - (a.position + ra);
@@ -472,7 +471,13 @@ impl World {
             if speed > max_corrective {
                 linear_bias = linear_bias * (max_corrective / speed);
             }
-            let (theta, axis) = angle(joint, a.orientation, b.orientation);
+            let axis = a.orientation.rotate(joint.axis_a);
+            // Only a servo and limits read the angle; a wheel or rotor is spared its `atan2`.
+            let theta = if joint.limits.is_some() || matches!(joint.motor, Motor::Position { .. }) {
+                angle(joint, a.orientation, b.orientation, axis)
+            } else {
+                0.0
+            };
             let axis_b = b.orientation.rotate(joint.axis_b);
             let t0 = if axis.0.abs() < 0.7 {
                 axis.cross(Vector::X).unit()
@@ -481,8 +486,8 @@ impl World {
             };
             let tangents = [t0, axis.cross(t0)];
             let tangent_turn = [
-                tangents.map(|t| response[0].turn(t)),
-                tangents.map(|t| response[1].turn(t)),
+                [response[0].turn(tangents[0]), response[0].turn(tangents[1])],
+                [response[1].turn(tangents[0]), response[1].turn(tangents[1])],
             ];
             let axis_turn = [response[0].turn(axis), response[1].turn(axis)];
             let (k00, k01, k11) = (
@@ -636,16 +641,16 @@ pub(super) fn solve_pass(bodies: &mut [super::Body], rows: &mut [Row]) {
             let d = [m00 * e[0] + m01 * e[1], m01 * e[0] + m11 * e[1]];
             r.angular[0] += d[0];
             r.angular[1] += d[1];
-            let [ta, tb] = r.tangent_turn;
+            let [ta, tb] = &r.tangent_turn;
             wa -= ta[0] * d[0] + ta[1] * d[1];
             wb += tb[0] * d[0] + tb[1] * d[1];
         }
         let relative = vb + wb.cross(r.rb) - va - wa.cross(r.ra);
         let e = r.linear_bias - relative;
-        let [x, y, z] = r.linear_inverse;
+        let [x, y, z] = &r.linear_inverse;
         let p = Vector(x.dot(e), y.dot(e), z.dot(e));
         r.linear += p;
-        let [la, lb] = r.lever;
+        let [la, lb] = &r.lever;
         va -= p * r.inverse_mass[0];
         wa -= la[0] * p.0 + la[1] * p.1 + la[2] * p.2;
         vb += p * r.inverse_mass[1];

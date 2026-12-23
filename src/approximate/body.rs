@@ -204,16 +204,13 @@ impl Body {
     }
     /// [`Self::valid`] for a valid body whose motion changed: only the motion terms can fail.
     pub(super) fn motion_valid(&self) -> bool {
-        self.position.finite()
-            && self.velocity.finite()
-            && self.angular_velocity.finite()
-            && self.angular_velocity.abs().max_component() < 1e9
+        self.position.within(1e12)
+            && self.velocity.within(1e12)
+            && self.angular_velocity.within(1e9)
             && self.orientation.finite()
             && (!self.rotation_locked || self.angular_velocity == Vector::ZERO)
             && (self.mass > 0.0
                 || (self.velocity == Vector::ZERO && self.angular_velocity == Vector::ZERO))
-            && self.position.abs().max_component() < 1e12
-            && self.velocity.abs().max_component() < 1e12
     }
 }
 /// Internal body order: keyed bodies first by key, then keyless bodies by creation serial.
