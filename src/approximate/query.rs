@@ -112,12 +112,45 @@ pub(super) struct Nearby {
     region: Option<(V, V)>,
     /// The region a gathering covers beside the query that needs it.
     ahead: Option<(V, V)>,
-    /// Storage position and bounds, in body order. Halfspaces, which every query tests, are
-    /// left out.
-    list: Vec<(u32, (V, V))>,
+    /// In body order. Halfspaces, which every query tests, are left out.
+    list: Vec<Near>,
     /// Bodies the move has pushed, where it put them: the world still holds them where they
     /// stood, since a move changes nothing until it is committed.
     displaced: Vec<Displaced>,
+}
+
+/// A body around a character move: its storage position and bounds, and the plane the move's
+/// latest exact test of it found it behind.
+#[derive(Clone, Copy, Debug)]
+struct Near {
+    index: u32,
+    bounds: (V, V),
+    behind: Option<Plane>,
+}
+
+/// A plane through the closest point of a convex body to a query: all of the body lies on or
+/// behind it.
+#[derive(Clone, Copy, Debug)]
+struct Plane {
+    /// Out of the body, toward the query.
+    normal: V,
+    point: V,
+    /// The body's [`Shape::radius`], over which the normal's rounding tilts the plane.
+    radius: Real,
+}
+impl Plane {
+    /// Whether a query capsule stays in front of the plane, by more than its rounding, all
+    /// along `displacement`: no exact test of the body can then find a hit.
+    fn clears(&self, (p, q, r): ([f64; 3], [f64; 3], f64), displacement: V) -> bool {
+        let wide = |v: V| [v.0, v.1, v.2].map(f64::from);
+        let (n, o, d) = (wide(self.normal), wide(self.point), wide(displacement));
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let height = |a: [f64; 3]| dot(n, [a[0] - o[0], a[1] - o[1], a[2] - o[2]]);
+        let largest = |a: [f64; 3]| a[0].abs().max(a[1].abs()).max(a[2].abs());
+        let scale = largest(o) + largest(p) + largest(q) + largest(d) + r;
+        let margin = 5e-7 * (1.0 + scale + 2.0 * f64::from(self.radius));
+        height(p).min(height(q)) - r + dot(n, d).min(0.0) > margin
+    }
 }
 
 /// A body a character move pushed: its storage position, and where the move put it.
@@ -166,7 +199,7 @@ impl Nearby {
         Among::Every(&self.displaced)
     }
     pub fn capacity_bytes(&self) -> usize {
-        self.list.capacity() * size_of::<(u32, (V, V))>()
+        self.list.capacity() * size_of::<Near>()
             + self.displaced.capacity() * size_of::<Displaced>()
     }
     fn holds(&self, (lo, hi): (V, V)) -> bool {
@@ -507,6 +540,7 @@ impl World {
         let mut found = Candidates::default();
         let mut scan = None;
         let mut displaced: &[Displaced] = &[];
+        let mut planes: Option<&mut Vec<Near>> = None;
         match among {
             // One named body is tested on its own, as it is among any candidates: each target
             // gives its hit without regard to the others.
@@ -540,26 +574,40 @@ impl World {
                     let moved = &nearby.displaced;
                     gather(region, &mut |index| {
                         if Displaced::find(moved, index as usize).is_none() {
-                            list.push((index, self.bodies[index as usize].cached_bounds));
+                            list.push(Near {
+                                index,
+                                bounds: self.bodies[index as usize].cached_bounds,
+                                behind: None,
+                            });
                         }
                     });
-                    list.extend(moved.iter().map(|d| (d.index, d.bounds)));
+                    list.extend(moved.iter().map(|d| Near {
+                        index: d.index,
+                        bounds: d.bounds,
+                        behind: None,
+                    }));
                     if self.storage_sorted() {
-                        list.sort_unstable_by_key(|&(index, _)| index);
+                        list.sort_unstable_by_key(|near| near.index);
                     } else {
-                        list.sort_unstable_by_key(|&(index, _)| self.bodies[index as usize].order);
+                        list.sort_unstable_by_key(|near| self.bodies[near.index as usize].order);
                     }
                     nearby.region = Some(region);
                 }
-                for &(index, (min, max)) in &nearby.list {
+                let capsule = super::terrain::capsule_of(query);
+                for near in &nearby.list {
+                    let (min, max) = near.bounds;
                     if min.0 <= hi.0
                         && lo.0 <= max.0
                         && min.2 <= hi.2
                         && lo.2 <= max.2
                         && min.1 <= hi.1
                         && lo.1 <= max.1
+                        && !near
+                            .behind
+                            .zip(capsule)
+                            .is_some_and(|(plane, capsule)| plane.clears(capsule, displacement))
                     {
-                        found.push(index);
+                        found.push(near.index);
                     }
                 }
                 if !self.halfspaces.is_empty() {
@@ -567,6 +615,7 @@ impl World {
                     found.sort_by_order(&self.bodies);
                 }
                 displaced = &nearby.displaced;
+                planes = Some(&mut nearby.list);
             }
         }
         let count = scan.as_ref().map_or(found.len(), Vec::len);
@@ -865,8 +914,25 @@ impl World {
             // child's index; a primitive is its own one child.
             let children = super::compound::children(&self.compounds, target);
             let hit = if children.is_empty() {
-                primitive_hit(query, pose.position, target, cast, displacement, stats)
-                    .map_err(failure)?
+                let mut behind = None;
+                let hit = primitive_hit(
+                    query,
+                    pose.position,
+                    target,
+                    cast,
+                    displacement,
+                    stats,
+                    &mut behind,
+                )
+                .map_err(failure)?;
+                if behind.is_some()
+                    && let Some(near) = planes
+                        .as_deref_mut()
+                        .and_then(|list| list.iter_mut().find(|near| near.index == index as u32))
+                {
+                    near.behind = behind;
+                }
+                hit
             } else {
                 let mut best: Option<QueryHit> = None;
                 for (k, c) in children.iter().enumerate() {
@@ -893,9 +959,16 @@ impl World {
                             continue;
                         }
                     }
-                    if let Some(mut hit) =
-                        primitive_hit(query, pose.position, &child, cast, displacement, stats)
-                            .map_err(failure)?
+                    if let Some(mut hit) = primitive_hit(
+                        query,
+                        pose.position,
+                        &child,
+                        cast,
+                        displacement,
+                        stats,
+                        &mut None,
+                    )
+                    .map_err(failure)?
                         && best.is_none_or(|best| hit.fraction < best.fraction)
                     {
                         hit.child = Some(k as u32);
@@ -916,6 +989,26 @@ impl World {
     }
 }
 
+/// Whether `displacement` leaves a gap, by more than rounding, along the normal of the contact
+/// two apart convex shapes start with: they are then apart all the way, as the sweep's first
+/// step would find from the same contact.
+fn motion_stays_clear(
+    initial: &primitive::PrimitiveContact,
+    displacement: V,
+    query: &Body,
+    target: &Body,
+) -> bool {
+    let wide = |v: V| [v.0, v.1, v.2].map(f64::from);
+    let (n, d) = (wide(initial.normal), wide(displacement));
+    let closing = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+    let length = d[0].abs() + d[1].abs() + d[2].abs();
+    let radii = f64::from(query.shape.radius()) + f64::from(target.shape.radius());
+    let magnitude = query.position.abs().max(target.position.abs());
+    let margin =
+        1e-6 * length + 1e-8 * (1.0 + radii) + 1e-14 * f64::from(magnitude.max_component());
+    f64::from(initial.separation) - closing.max(0.0) > margin
+}
+
 /// The hit of `query` (moved from `start` by `displacement` for a cast) on primitive `target`.
 fn primitive_hit(
     query: &mut Body,
@@ -924,12 +1017,30 @@ fn primitive_hit(
     cast: Option<ShapeCast>,
     displacement: V,
     stats: &mut QueryStats,
+    behind: &mut Option<Plane>,
 ) -> Result<Option<QueryHit>, SweepFailure> {
     query.position = start;
     let initial = current(query, target, stats)?;
+    // As long as the capsule's core is outside the target, the plane through the target's
+    // closest point across the contact normal has all of the target behind it.
+    let mut keep = |contact: &primitive::PrimitiveContact| {
+        if let Shape::Capsule { radius, .. } = query.shape
+            && contact.separation + radius > 1e-3 * radius
+        {
+            *behind = Some(Plane {
+                normal: -contact.normal,
+                point: contact.point_b,
+                radius: target.shape.radius(),
+            });
+        }
+    };
+    keep(&initial);
     let fraction = if initial.separation <= 0.0 {
         0.0
     } else if let Some(cast) = cast {
+        if motion_stays_clear(&initial, displacement, query, target) {
+            return Ok(None);
+        }
         let mut work = PrimitiveWork3::default();
         stats.geometry_preparations += 2;
         let result =
@@ -949,7 +1060,9 @@ fn primitive_hit(
         initial
     } else {
         query.position = start + displacement * fraction;
-        current(query, target, stats)?
+        let contact = current(query, target, stats)?;
+        keep(&contact);
+        contact
     };
     let support_velocity = target.velocity
         + target
