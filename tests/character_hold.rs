@@ -1,20 +1,21 @@
-//! Three states that hold a falling character in the air with `grounded == false`, pinned before
-//! anything is changed. They were found in Crusader's battles ("soldiers stuck in weird spots,
-//! endlessly falling"): Crusader moves its soldiers with gravity zero and owns the fall itself,
-//! so a soldier who is held and not grounded keeps asking for a fall that never happens.
+//! Nothing but a surface that faces up holds a falling character, and where one holds him and he
+//! is not grounded he slides off it. Three states once held one in the air with
+//! `grounded == false`, found in Crusader's battles ("soldiers stuck in weird spots, endlessly
+//! falling"): Crusader moves its soldiers with gravity zero and owns the fall itself, so a
+//! soldier who is held and not grounded keeps asking for a fall that never happens.
 //!
 //! A. An acute pocket: two upright faces whose normals are more than 90° apart (yawed boxes:
 //!    tents, stalls, crates), or one such face and another character. Pressed into it a little,
-//!    the slide spends its passes going to and fro between the two and the fall is never cast.
+//!    the slide spent its passes going to and fro between the two and the fall was never cast.
 //! B. A box's top edge: the slide (capsule inflated by `offset`) calls the edge walkable a little
-//!    farther out than the grounded test (bare capsule) does. In between he is held, not grounded.
-//! C. Heads: another character's rounded top is walkable ground for the slide, but only static
+//!    farther out than the bare capsule of the grounded test does. In between he was held, not
+//!    grounded.
+//! C. Heads: another character's rounded top was walkable ground for the slide, but only static
 //!    bodies ground a character (#309).
 //!
-//! The tests marked `#[ignore]` assert what should happen once the hold is gone and fail today;
-//! the others are the controls around them and pass today. Not covered here, because it is no
-//! defect: a level crease between two too-steep static faces holds a falling character
-//! (`tests/character_crease.rs`).
+//! Each test names the hold it pins; the controls around them passed before. Not covered here,
+//! because it is no defect: a level crease between two too-steep static faces holds a falling
+//! character (`tests/character_crease.rs`).
 use physics_engine::{
     BodyId,
     approximate::{
@@ -278,6 +279,15 @@ impl Fall {
         ))
     }
 
+    /// The highest he rose above where the run began.
+    fn top(&self) -> f32 {
+        let mut height = 0.0;
+        self.drops.iter().fold(0.0f32, |top, drop| {
+            height += drop;
+            top.max(height)
+        })
+    }
+
     /// Whether he was on the ground within `ticks`. Otherwise, what he did instead.
     fn lands_within(&self, ticks: usize, man: &Man) -> Result<(), String> {
         if self.landed.is_some_and(|tick| tick < ticks) {
@@ -470,42 +480,43 @@ fn a_fall_pressed_into_a_square_or_an_obtuse_corner_goes_down() {
     none(&hung_in_pockets(&[90.0, 120.0], &aims));
 }
 
-/// Control: pressed at the apex, the crease rule's gate passes while the fall per move is
-/// under about a thousand times the press's share back into the first face: up to 0.2 m a move
-/// in the narrowest of these pockets. So Crusader's fall from rest, which reaches 65 mm a move
-/// before the ground, lands.
+/// Control: pressed at the apex, the slide along the second face runs back into the first. The
+/// crease rule once took that for a crease only where it was more than a thousandth of the
+/// motion: while the fall per move was under about a thousand times the press's share into the
+/// face, up to 0.2 m a move in the narrowest of these pockets. Crusader's fall from rest, which
+/// reaches 65 mm a move before the ground, was one of those.
 #[test]
 fn a_slow_fall_pressed_at_the_apex_of_an_acute_pocket_goes_down() {
     none(&held_in_pockets(&ACUTE, &[Aim::Apex], &FALLS[..5]));
     none(&hung_in_pockets(&ACUTE, &[Aim::Apex]));
 }
 
+/// Faster ones made no way: 0.5 m a move, 0.3 m at 15°.
 #[test]
-#[ignore = "holds today: pressed at the apex of an acute pocket, a fall of 0.5 m a move (0.3 m at 15°) makes no way"]
 fn a_fast_fall_pressed_at_the_apex_of_an_acute_pocket_goes_down() {
     none(&held_in_pockets(&ACUTE, &[Aim::Apex], &FALLS));
 }
 
 /// The press at one face leads away from the other, but the slide's next cast leans off the
-/// face by 25 µm, toward the other, and so on to and fro until the passes are used up.
+/// face by 25 µm, toward the other, and so on to and fro until the passes were used up: no fall
+/// at all made more than 1 % of its way.
 #[test]
-#[ignore = "holds today: pressed at one face of an acute pocket, no fall at all makes more than 1 % of its way"]
 fn a_fall_pressed_at_one_face_of_an_acute_pocket_goes_down() {
     none(&held_in_pockets(&ACUTE, &FACES, &FALLS));
 }
 
-/// The gate in numbers: with the press turned 6° to 12° from one face toward the apex the fall
-/// goes down whole at 42 mm a move and not at all from 43 mm on (Crusader's trace at Arsuf:
+/// The old rule in numbers: with the press turned 6° to 12° from one face toward the apex the
+/// fall went down whole at 42 mm a move and not at all from 43 mm on (Crusader's trace at Arsuf:
 /// 40 mm passed, 45 mm was held).
 #[test]
-#[ignore = "holds today: a press a few degrees off one face of an acute pocket holds every fall of 43 mm a move or more"]
 fn the_fall_a_pocket_lets_through_does_not_depend_on_its_speed() {
     let falls = [0.005, 0.02, 0.04, 0.042, 0.043, 0.045, 0.1, 0.5];
     none(&held_in_pockets(&[15.0, 30.0, 45.0], &[Aim::Gate], &falls));
 }
 
+/// Crusader's fall from rest, pressed at one face, hung 0.5 m up (15°, 45°) or crept down for
+/// seconds (30°, 60°).
 #[test]
-#[ignore = "holds today: Crusader's fall from rest, pressed at one face of an acute pocket, hangs 0.5 m up (15°, 45°) or creeps down for seconds (30°, 60°)"]
 fn crusaders_fall_pressed_at_one_face_of_an_acute_pocket_lands() {
     none(&hung_in_pockets(&ACUTE, &FACES));
 }
@@ -513,7 +524,7 @@ fn crusaders_fall_pressed_at_one_face_of_an_acute_pocket_lands() {
 /// A man walks into the pocket holding a direction, jumps and goes on holding it, as a person
 /// does at an obstacle. `turn` is how far his direction is turned from the apex toward the
 /// first face's normal (1: straight at that face).
-fn jump_in_a_pocket(opening: f32, turn: f32) -> Result<(), String> {
+fn jump_in_a_pocket(opening: f32, turn: f32) -> Result<f32, String> {
     let pocket = pocket(opening);
     let mut w = pocket.world;
     let angle = (90.0 - opening * 0.5).to_radians() * turn;
@@ -529,8 +540,9 @@ fn jump_in_a_pocket(opening: f32, turn: f32) -> Result<(), String> {
     }
     men[0].jump();
     // A free jump is back on the ground after 31 ticks.
-    march(&mut w, &mut men, 400)
-        .lands_within(60, &men[0])
+    let fall = march(&mut w, &mut men, 400);
+    fall.lands_within(60, &men[0])
+        .map(|()| fall.top())
         .map_err(|why| format!("opening {opening}°, turned {turn}: {why}"))
 }
 
@@ -542,14 +554,24 @@ fn a_jump_pressed_at_the_apex_of_an_acute_pocket_comes_down() {
     }
 }
 
+/// Pressing 7° off one face, the jump hung with the feet 0.38 m up for good.
 #[test]
-#[ignore = "holds today: a jump while pressing 7° off one face of an acute pocket hangs with the feet 0.38 m up for good"]
 fn a_jump_pressed_at_one_face_of_an_acute_pocket_comes_down() {
     let hung: Vec<_> = [30.0, 45.0]
         .into_iter()
         .filter_map(|opening| jump_in_a_pocket(opening, 0.9).err())
         .collect();
     none(&hung);
+}
+
+/// The crease two upright faces meet in is as free upward as downward: the same to and fro
+/// stopped the rise of that jump in a pocket of 15° at 0.22 m. A free jump tops at 0.60 m.
+#[test]
+fn a_jump_pressed_at_one_face_of_an_acute_pocket_rises_whole() {
+    for opening in [15.0, 30.0, 45.0] {
+        let top = jump_in_a_pocket(opening, 0.9).unwrap();
+        assert!(top > 0.59, "opening {opening}°: the jump tops at {top} m");
+    }
 }
 
 // ---- A3: a pocket with another character as one side ----
@@ -613,9 +635,9 @@ fn a_fall_pressed_between_a_wall_and_a_man_who_gives_way_goes_down() {
 }
 
 /// Pressed at the wall alone nothing pushes the man, and a character is no face for the crease
-/// rule: the slide goes to and fro between wall and man at any fall speed.
+/// rule: the slide goes to and fro between wall and man, and once held every fall there. What
+/// the used-up passes leave of a descent is now cast straight down.
 #[test]
-#[ignore = "holds today: pressed at a wall with a standing man beside him, no fall makes more than 1 % of its way"]
 fn a_fall_pressed_at_a_wall_beside_a_man_goes_down() {
     none(&held_by_a_wall_and_a_man(
         &[135.0, 150.0, 165.0],
@@ -624,8 +646,9 @@ fn a_fall_pressed_at_a_wall_beside_a_man_goes_down() {
     ));
 }
 
+/// So too beside a man who cannot give way, wherever the press goes: at the gap, the wall or
+/// the man. 76 of these 90 falls were held.
 #[test]
-#[ignore = "holds today: between a wall and a man who cannot give way, falls pressed at the gap, the wall or the man hang or creep"]
 fn a_fall_pressed_between_a_wall_and_a_man_who_cannot_give_way_goes_down() {
     let aims = [Aim::Apex, Aim::At(0), Aim::At(1)];
     none(&held_by_a_wall_and_a_man(
@@ -694,14 +717,49 @@ fn a_fall_pressed_between_two_men_who_give_way_goes_down() {
     ));
 }
 
+/// Two men who cannot give way: a fall pressed between them hung (1.2 m apart) or crept (1.0,
+/// 1.1 m).
 #[test]
-#[ignore = "holds today: beside two men who cannot give way, a fall pressed between them hangs (1.2 m apart) or creeps (1.0, 1.1 m)"]
 fn a_fall_pressed_between_two_men_who_cannot_give_way_goes_down() {
     none(&held_by_two_men(
         &[1.0, 1.1, 1.2],
         &[Aim::Apex, Aim::At(0)],
         true,
     ));
+}
+
+/// Three walls round a nook, their faces 120° apart, a man touching all three: every crease of
+/// two of them leads the slide's next cast into the third, so no rule for two faces lets the
+/// fall through. Pressed at one wall, or at the crease of two, he hung there.
+#[test]
+fn a_fall_pressed_at_a_wall_of_a_nook_of_three_goes_down() {
+    let reach = RADIUS + OFFSET;
+    let normals = [0.0f32, 120.0, 240.0].map(|turn| {
+        let turn = turn.to_radians();
+        V(libm::cosf(turn), 0.0, libm::sinf(turn))
+    });
+    let mut nook = ground();
+    let walls: Vec<_> = (2..)
+        .zip(normals)
+        .map(|(key, n)| wall(&mut nook, key, n, n * -reach))
+        .collect();
+    let mut held = Vec::new();
+    for (name, press) in [
+        ("at a wall", -normals[0]),
+        ("at a crease", normals[2]),
+        ("nowhere", V::ZERO),
+    ] {
+        for fall in [0.005, 0.04, 0.1, 0.5] {
+            let mut w = nook.clone();
+            let c = soldier(&mut w, 10, RADIUS, V(0.0, OVER, 0.0));
+            touches(&w, c, &walls);
+            let mut men = [Man::falling(c, press, fall)];
+            if let Err(why) = march(&mut w, &mut men, moves_down(fall)).whole(fall) {
+                held.push(format!("press {name}, {} mm a move: {why}", fall * 1000.0));
+            }
+        }
+    }
+    none(&held);
 }
 
 // ---- B1: a box's top edge ----
@@ -771,9 +829,9 @@ fn a_man_too_far_out_on_a_box_edge_slides_off() {
 }
 
 /// One edge gets one answer: wherever the slide holds him he is grounded, and where he is not
-/// grounded he slides off.
+/// grounded he slides off. From 0.2455 to 0.2470 m beyond the edge the slide held him and he
+/// was not grounded.
 #[test]
-#[ignore = "holds today: 0.2455 to 0.2470 m beyond a box's top edge the slide holds him and he is not grounded"]
 fn a_man_on_a_box_edge_is_grounded_or_slides_off() {
     let mut held_at = Vec::new();
     let sweep = (0..15).map(|k| 0.2425 + 0.0005 * k as f32);
@@ -830,16 +888,14 @@ fn a_faller_on_a_head_who_steers_off_it_lands() {
     }
 }
 
-/// A head is no ground (#309), so nobody should come to rest on one: he slides off it as off
-/// any face too steep to stand on. Exactly over the middle with no intent he is balanced on a
-/// point; the perch rule (#603) runs such a descent off a mesh point, and the fix has to decide
-/// whether it does so here.
+/// A head is no ground (#309), so nobody comes to rest on one: he slides off it as off any face
+/// too steep to stand on. With no intent, or steering back over it, he once stayed there for
+/// good, not grounded.
 #[test]
-#[ignore = "holds today: a faller on a standing man's head, with no intent or steering back over it, stays there not grounded"]
 fn a_faller_on_a_head_slides_off_and_lands() {
     let mut held = Vec::new();
     for radius in [RADIUS, RIDER] {
-        for off in [0.0, 0.15, 0.3, 0.45] {
+        for off in [0.15, 0.3, 0.45] {
             for (name, wish) in [("no intent", V::ZERO), ("steering back over it", IN)] {
                 let (fall, man) = drop_on(radius, &[V::ZERO], off, wish);
                 if let Err(why) = fall.lands_within(120, &man) {
@@ -853,11 +909,94 @@ fn a_faller_on_a_head_slides_off_and_lands() {
     none(&held);
 }
 
+/// Control: exactly over the middle of a head nothing leans, and he is balanced there until he
+/// steers; a capsule's top has no face to run off along, as a mesh point has (#603).
+#[test]
+fn a_faller_balanced_on_a_head_leaves_it_when_he_steers() {
+    for radius in [RADIUS, RIDER] {
+        let (fall, man) = drop_on(radius, &[V::ZERO], 0.0, IN);
+        fall.lands_within(180, &man)
+            .unwrap_or_else(|why| panic!("{radius} m: {why}"));
+    }
+}
+
+/// Nor does a press toward the middle of a head keep him on it when the man below cannot give
+/// way to it (a block stands at the offset behind him): the fall's share slides him down.
+#[test]
+fn a_faller_on_the_head_of_a_man_who_cannot_give_way_lands() {
+    let mut held = Vec::new();
+    for radius in [RADIUS, RIDER] {
+        for off in [0.15, 0.3, 0.45] {
+            let mut w = ground();
+            w.add_body(Body::keyed(
+                2,
+                Shape::Box(V(0.5, 0.5, 2.0)),
+                V(-(radius + OFFSET) - 0.5, 0.5, 0.0),
+                0.0,
+            ))
+            .unwrap();
+            let faller = soldier(&mut w, 10, RADIUS, V(off, 2.6, 0.0));
+            let mut men = [
+                Man {
+                    wish_when_held: Some(IN),
+                    ..Man::new(faller, V::ZERO)
+                },
+                Man::standing(&mut w, 11, radius, V::ZERO),
+            ];
+            if let Err(why) = march(&mut w, &mut men, 600).lands_within(120, &men[0]) {
+                held.push(format!("head of {radius} m, {off} m off its axis: {why}"));
+            }
+        }
+    }
+    none(&held);
+}
+
+/// Nor is a head a step: a man walking toward the edge of a ledge 1.5 m up, where another who
+/// does not give way stands below with his head 0.3 m above the ledge, once stepped up onto
+/// that head. He goes round a man, or stops at a rider's wider top; he never rises.
+#[test]
+fn a_walker_does_not_step_onto_a_head() {
+    for radius in [RADIUS, RIDER] {
+        let mut w = ground();
+        w.add_body(Body::keyed(
+            2,
+            Shape::Box(V(2.0, 0.75, 2.0)),
+            V(-2.0, 0.75, 0.0),
+            0.0,
+        ))
+        .unwrap();
+        let below = Man::standing(&mut w, 11, radius, V(radius + OFFSET, 0.0, 0.0));
+        let stands = CharacterSettings {
+            max_push: None,
+            ..settings()
+        };
+        w.add_character(below.id, stands).unwrap();
+        let walker = soldier(&mut w, 10, RADIUS, V(-1.0, 1.5 + OFFSET, 0.0));
+        let mut men = [
+            Man {
+                grounded: true,
+                ..Man::new(walker, V::X)
+            },
+            below,
+        ];
+        let (mut rose, mut top) = (0.0f32, 0.0f32);
+        for _ in 0..180 {
+            let fall = march(&mut w, &mut men, 1);
+            rose = rose.max(fall.drops[0]);
+            top = top.max(fall.feet.1);
+        }
+        assert!(
+            men[0].grounded && rose < 0.02 && top < 1.5 + 0.02,
+            "{radius} m: rose {rose} m in a move, feet up to {top} m, ends at {:?}",
+            feet(&w, walker)
+        );
+    }
+}
+
 /// Two men 0.82 m apart (Crusader's room between friends) make a saddle: a faller who comes
-/// down in its middle touches both heads and is physically held between them, so he may stay
-/// (today he does, not grounded, feet 1.657 m up; 0.15 m off the middle too). What must hold
-/// either way: he does not sink between the two, and steering out of the saddle he leaves it
-/// and lands.
+/// down in its middle touches both heads and is physically held between them, so he may stay,
+/// not grounded. What must hold either way: he does not sink between the two, and steering out
+/// of the saddle he leaves it and lands.
 #[test]
 fn a_faller_between_two_heads_stays_above_them_or_lands() {
     let saddle = [V(0.0, 0.0, 0.41), V(0.0, 0.0, -0.41)];

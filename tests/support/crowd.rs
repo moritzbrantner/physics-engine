@@ -15,7 +15,7 @@ use physics_engine::{
 
 pub const TICKS: u32 = 360;
 /// Every position of every tick, the same natively, with and without `parallel`, and on wasm32.
-pub const PINNED: u64 = 0x4dc1_83d9_74bd_e2e1;
+pub const PINNED: u64 = 0x2db1_d8a2_2954_0c49;
 
 pub const COUNT: usize = 160;
 pub const HALF: f32 = 0.58;
@@ -24,7 +24,7 @@ pub fn radius(k: usize) -> f32 {
     if k % 7 == 3 { 0.5 } else { 0.32 }
 }
 
-fn height(x: f32, z: f32) -> f32 {
+pub fn height(x: f32, z: f32) -> f32 {
     // Ramps along x and z, up to about 40 degrees, flat between.
     let tent = |t: f32, period: f32| {
         let t = (t / period - (t / period).floor()) * 2.0 - 1.0;
@@ -36,6 +36,8 @@ fn height(x: f32, z: f32) -> f32 {
 pub struct Crowd {
     pub world: World,
     pub ids: Vec<BodyId>,
+    /// The step before the gate, 0.3 m high where the ground is level.
+    pub step: BodyId,
     pub out: Vec<CharacterMoveResult>,
     fall: Vec<f32>,
     moves: Vec<CharacterMove>,
@@ -75,11 +77,15 @@ impl Crowd {
             (V(0.4, 0.4, 3.0), V(-3.0, 0.1, 6.0)),
             (V(0.5, 3.0, 0.5), V(5.0, 2.0, 1.0)),
         ];
-        for (k, (half, at)) in blocks.into_iter().enumerate() {
-            world
-                .add_body(Body::keyed(10 + k as u64, Shape::Box(half), at, 0.0))
-                .unwrap();
-        }
+        let blocks: Vec<BodyId> = blocks
+            .into_iter()
+            .enumerate()
+            .map(|(k, (half, at))| {
+                world
+                    .add_body(Body::keyed(10 + k as u64, Shape::Box(half), at, 0.0))
+                    .unwrap()
+            })
+            .collect();
         let mut ids = vec![BodyId::NONE; COUNT];
         for k in (0..COUNT).map(|k| (k * stride) % COUNT) {
             let mut body = Body::keyed(1000 + k as u64, capsule(k), start(k), 1.0);
@@ -97,6 +103,7 @@ impl Crowd {
         Self {
             world,
             ids,
+            step: blocks[2],
             out: Vec::new(),
             fall: vec![0.0; COUNT],
             moves: Vec::new(),
@@ -157,6 +164,20 @@ impl Crowd {
                 self.fall[k] = 0.0;
             }
         }
+    }
+
+    /// How many characters stand on the step where it is at least 0.2 m above the ground: they
+    /// stepped up onto it.
+    pub fn on_the_step(&self) -> usize {
+        (0..COUNT)
+            .filter(|&k| {
+                let at = self.position(k);
+                self.out
+                    .iter()
+                    .any(|r| r.body == self.ids[k] && r.support == Some(self.step))
+                    && at.1 - HALF - radius(k) - height(at.0, at.2) > 0.2
+            })
+            .count()
     }
 
     /// The deepest two characters overlap (negative: the least gap between them).

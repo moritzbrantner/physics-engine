@@ -301,7 +301,16 @@ direction) faces up at all, a step's rounded edge beside the character included;
 by `grounded` and tested (one overlap query) only off walkable support. This depends on geometry alone, so a world rebuilt from game state
 behaves the same. On a walkable slope a move never slips downhill unless its horizontal intent
 leads downhill, as Rapier's non-slip slopes: a slide that would point down the slope keeps only
-its part along the slope's contour. A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
+its part along the slope's contour. Only static bodies are such ground: another character's
+rounded top is none, however level the contact, so a character that comes down on one slides off
+it as off a wall and nobody rests on a head (exactly over its middle, where nothing leans, it
+stays until it steers). The grounded test judges an edge as the slide does, with the capsule
+inflated by `offset`: the bare capsule of the support cast meets a box's top edge a little lower
+and so leaning more, and an edge it finds too steep by no more than that is asked again as the
+slide meets it (one more cast, only then). So wherever the non-slip rule rests a character on an
+edge it is grounded, and where it is not grounded it slides off. A consumer's own bare cast
+judged by `World::support_of` or `World::walkable_support` still finds such an edge too steep
+(the level part of its contact normal up to `1 + offset / radius` times the limit's sine). A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
 stake's tip, is no walkable support though its contact normal points up (#603): a character on
 it is not grounded, does not snap to it and is not held there by the non-slip rule, and the
 descent it blocks runs off it (down the touched face, or along the ridge two such points make,
@@ -379,12 +388,19 @@ the whole motion up the wall and holds the character there until the fall outwei
 (mmorpg#1580). Between two static walls whose slides run into each other
 (a crease of two too-steep faces) the slide follows the line the two meet in, keeping `offset`
 to both and, as on either wall, no motion up along it unless the desired motion rises, so a fall
-into a sloping crease slides down it and a level crease holds it (mmorpg#1526). Motion stops `offset` short of whichever touched surface it
+into a sloping crease slides down it and a level crease holds it (mmorpg#1526). The slides run
+into each other when the next cast, which leans off the wall just met, would meet the other
+again; between walls more than a right angle apart it does however small the motion's share into
+them, so a fall or a jump pressed into a pocket of two upright faces follows their crease whole,
+whatever its speed. Where the passes are used up on surfaces that share no such crease (a wall
+and another character, the walls round a nook), what is left of a descent is cast once more,
+straight down: only a surface that faces up holds a fall (`tests/character_hold.rs`). Motion stops `offset` short of whichever touched surface it
 reaches first along its normal, not only the first one touched. `CharacterMove::autostep:
 Option<Autostep>` is chosen per move, as a consumer chooses Rapier's controller for each call
 (ARPG: a walk, when the previous result had `ground_contact` and the player does not take off;
 jumps and falls never step). A move with it that runs into a non-walkable static surface steps up as Rapier's
-autostep does: room above for `max_height`, room on top for `min_width`, no too-steep slope there;
+autostep does: room above for `max_height`, room on top for `min_width`, no too-steep slope there
+and no other character to stand on (a move that runs into a character never steps);
 it is lifted by the step's height and nudged forward by up to `min_width`. A capsule meeting a
 step's rounded edge may climb it over several moves, as on Rapier. Snapping to the ground applies
 only to moves whose translation did not rise (as Rapier), so a step or a slide up an edge keeps its

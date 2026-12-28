@@ -624,6 +624,13 @@ fn is_static(b: &Body) -> bool {
     b.is_static()
 }
 
+/// Whether a cast by `displacement` approaches a surface with the unit normal `normal`.
+/// Sliding along a surface at the offset approaches it only by rounding; motion that closes
+/// the gap by under a thousandth of the offset does not count as approaching.
+fn approaches(displacement: V, normal: V, offset: Real) -> bool {
+    normal.dot(displacement) < -offset * 1e-3
+}
+
 impl World {
     /// Capacity bytes of the reusable character batch/query buffers. The character records,
     /// caller-owned output, tree and allocator metadata are separate.
@@ -652,7 +659,9 @@ impl World {
     /// Whether a query `hit` is walkable support for a slope limit of `max_slope` radians from
     /// up, as a character move's grounded test judges it: its contact normal faces up within
     /// the limit and, on a triangle mesh, so does some face at the touched point, so a stake's
-    /// tip is no ground (#603). For consumers' own support casts.
+    /// tip is no ground (#603). For consumers' own support casts. (A move asks an edge that
+    /// its bare capsule finds too steep by a hair again with the capsule inflated by its
+    /// `offset`, as its slide meets the edge.)
     pub fn walkable_support(&self, hit: &QueryHit, max_slope: Real) -> bool {
         let min_up = libm::cosf(max_slope);
         hit.normal.dot(V::Y) >= min_up && self.feature_walkable(hit, min_up)
@@ -1179,8 +1188,6 @@ impl World {
             *radius += offset;
         }
         self.cast_hits(id, pose, displacement, hits, Wants::Approach)?;
-        // Sliding along a surface at the offset approaches it only by rounding; motion that
-        // closes the gap by under a thousandth of the offset does not count as approaching.
         let tolerance = offset * 1e-3;
         // A tangential terrain contact can win the body's earliest-hit tie by rounding,
         // hiding the next triangle. Recast leaning off that contact just as a later slide
@@ -1201,7 +1208,7 @@ impl World {
         Ok(hits
             .iter()
             .copied()
-            .find(|h| h.normal.dot(displacement) < -tolerance))
+            .find(|h| approaches(displacement, h.normal, offset)))
     }
 
     /// The hits of `pose`, swept by `cast` when given, on every body but character `id` and its
@@ -1366,6 +1373,8 @@ impl World {
         above.position += forward * min_width;
         let reach = max_height + s.offset;
         let fall = match self.blocking_hit(id, above, -up * reach, hits, solid)? {
+            // Another character's head is nothing to step onto.
+            Some(h) if self.characters.contains(h.body) => return Ok(None),
             Some(h) => {
                 let n = h.normal;
                 if n.dot(up) < libm::cosf(s.max_slope) {
@@ -1397,24 +1406,62 @@ impl World {
     /// ramp's face at its foot) are passed over, as Rapier's consumers recast past them, so the
     /// floor beneath still supports the character (#395); the second value tells whether any was,
     /// so that the way down to the support is not free (#650).
+    ///
+    /// The slide judges a contact with the capsule inflated by `offset`. On an edge or a point
+    /// that contact leans less than the one the bare capsule of this cast makes farther down,
+    /// so a surface passed over that the slide could still call walkable is asked again as the
+    /// slide meets it: wherever the slide rests the character on an edge, that edge supports it.
     fn support_hit(
         &self,
         id: BodyId,
         pose: QueryPose,
         reach: Real,
-        min_up: Real,
+        (min_up, offset): (Real, Real),
         hits: &mut Hits,
     ) -> Result<Option<(QueryHit, bool)>, Error> {
         let displacement = -V::Y * reach;
         self.cast_hits(id, pose, displacement, hits, Wants::Static)?;
         let cast = ShapeCast::new(pose, displacement);
+        // Touching a point, the inflated capsule's centre is farther from it by this ratio, and
+        // the level part of the contact normal smaller by it: by no more on any other surface.
+        let mut inflated = pose;
+        let mut wider = 1.0;
+        if let Shape::Capsule { radius, .. } = &mut inflated.shape {
+            wider = (*radius + offset) / *radius;
+            *radius += offset;
+        }
         let mut passed = false;
-        Ok(hits.iter().filter(|h| self.stops_descent(h)).find_map(|h| {
+        let mut edge = None;
+        let found = hits.iter().filter(|h| self.stops_descent(h)).find_map(|h| {
             // A terrain's support lies no farther down than its steep face met first.
             let support = self.support_from(h, cast, min_up);
+            let rise = h.normal.dot(V::Y);
+            if edge.is_none()
+                && support.is_none()
+                && rise < min_up
+                && 1.0 - rise * rise <= (1.0 - min_up * min_up) * wider * wider
+            {
+                edge = Some((*h, passed));
+            }
             passed |= support.is_none();
             support.map(|support| (support, passed))
-        }))
+        });
+        let Some((hit, passed)) = edge else {
+            return Ok(found);
+        };
+        // No farther down than the cast above, whose reach a kept outcome depends on (#633).
+        let reach = reach - offset;
+        self.cast_hits(id, inflated, -V::Y * reach, hits, Wants::Static)?;
+        // As the slide's cast: a wall beside the character, at the offset, is not in its way.
+        let walkable = hits
+            .iter()
+            .find(|h| h.normal.1 * reach > offset * 1e-3 && self.stops_descent(h))
+            .is_some_and(|h| {
+                h.body == hit.body
+                    && h.normal.dot(V::Y) >= min_up
+                    && self.feature_walkable(h, min_up)
+            });
+        Ok(if walkable { Some((hit, passed)) } else { found })
     }
 
     /// Whether `hit` of a downward cast is static and in the way.
@@ -1782,9 +1829,12 @@ impl World {
                 translation += remaining;
                 break;
             }
-            // A mesh point or ridge whose faces are all too steep (a stake's tip) is no ground,
-            // though its contact normal faces up: the character slips off it (#603).
-            let mut walkable = normal.dot(up) >= min_up;
+            // Only static bodies ground a character (#309), so another character's rounded top
+            // is no ground either, however level the contact: the character slips off it as off
+            // a face too steep to stand on. A mesh point or ridge whose faces are all too steep
+            // (a stake's tip) is no ground, though its contact normal faces up: the character
+            // slips off it (#603).
+            let mut walkable = normal.dot(up) >= min_up && !self.characters.contains(hit.body);
             if walkable
                 && !planar
                 && !self.feature_walkable(&hit, min_up)
@@ -1846,6 +1896,7 @@ impl World {
                 && self
                     .index(hit.body)
                     .is_ok_and(|i| !self.bodies[i].movable())
+                && !self.characters.contains(hit.body)
                 && let Some(lift) = self.step_up(id, pose, rest, s, (step, hit.body), hits)?
             {
                 path.push(pose.position);
@@ -1899,13 +1950,22 @@ impl World {
             // that crease line instead, keeping its offset to both. Between two steep faces, as
             // on either one, it never rises along the line unless the intent does; where one is
             // walkable ground the line runs along that ground, and the character walks up it
-            // beside the steep face as it would without one (#653). Faces within `CREASE_SIN`
-            // of one another (coplanar triangles) are one face.
+            // beside the steep face as it would without one (#653). The slide runs back into the
+            // last face by more than rounding, or the next cast, leaning off this one, would
+            // meet the last again. Between faces more than a right angle apart that lean alone
+            // does, however small the motion's own share into the last face is beside a fall: a
+            // pocket of two upright faces lets a fall through, whatever its speed. Faces within
+            // `CREASE_SIN` of one another (coplanar triangles) are one face.
             let face =
                 (!planar && !self.characters.contains(hit.body)).then_some((normal, !walkable));
             if let (Some((last, last_steep)), Some((face, face_steep))) = (last_face, face)
                 && (last_steep || face_steep)
-                && remaining.dot(last) < -remaining.length() * CREASE_SIN
+                && (remaining.dot(last) < -remaining.length() * CREASE_SIN
+                    || approaches(
+                        remaining + leaving * (s.offset * NORMAL_NUDGE),
+                        last,
+                        s.offset,
+                    ))
                 && let line = last.cross(face)
                 && line.length() > CREASE_SIN
             {
@@ -1975,6 +2035,22 @@ impl World {
 
         path.push(pose.position);
 
+        // Passes used up, each on a surface, leave the motion they did not resolve: the slide
+        // went to and fro between surfaces that share no crease it follows (a wall and another
+        // character, the walls round a nook). What that leaves of a descent is cast once more,
+        // straight down, so only a surface that faces up ever holds a fall.
+        let fall = -remaining.dot(up);
+        if result.contacts == s.max_slides && fall > s.offset * 1e-3 {
+            let travel = match self.offset_hit(id, pose, -up * fall, s.offset, hits)? {
+                Some(hit) if hit.fraction * fall <= s.offset * 1e-2 => 0.0,
+                Some(hit) => hit.fraction.min(1.0),
+                None => 1.0,
+            };
+            pose.position += -up * (fall * travel);
+            path.push(pose.position);
+            translation += -up * (fall * travel);
+        }
+
         // Balanced on points with no walkable face (#603), the descent they block runs off
         // them, as a body balanced on a point falls off it: away from the points as their
         // contacts lean, along the ridge two of them make when exactly between them, or down the
@@ -2009,7 +2085,9 @@ impl World {
         // within the prediction counts as support without moving the character (as in Rapier).
         if planar {
             // The plane is the support.
-        } else if let Some((hit, passed)) = self.support_hit(id, pose, reach, min_up, hits)? {
+        } else if let Some((hit, passed)) =
+            self.support_hit(id, pose, reach, (min_up, s.offset), hits)?
+        {
             let gap = hit.fraction * reach;
             let snap = gap - s.offset;
             // As Rapier: a move that started in ground contact (Rapier's grounded, a step's

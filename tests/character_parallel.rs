@@ -59,13 +59,13 @@ fn embedded(crowd: &Crowd) -> f32 {
 #[test]
 fn a_dense_crowd_stays_apart_and_out_of_the_scenery() {
     let mut crowd = Crowd::new(1);
-    let (mut pushed, mut stepped, mut touching) = (0, 0, 0);
+    let (mut pushed, mut on_the_step, mut touching) = (0, 0, 0);
     for tick in 0..TICKS {
         crowd.tick(tick, 1, |world, moves, out| {
             world.move_characters_parallel(moves, out).unwrap();
         });
         pushed += crowd.out.iter().filter(|r| r.pushed != V::ZERO).count();
-        stepped += crowd.out.iter().filter(|r| r.translation.1 > 0.1).count();
+        on_the_step += crowd.on_the_step();
         let overlap = crowd.overlap();
         touching += usize::from(overlap > -0.003);
         // Someone put down in the press overlaps others until the separation has made room, as
@@ -84,7 +84,7 @@ fn a_dense_crowd_stays_apart_and_out_of_the_scenery() {
         );
     }
     assert!(pushed > 1000, "{pushed} pushes");
-    assert!(stepped > 5, "{stepped} steps");
+    assert!(on_the_step > 50, "{on_the_step} moves ended on the step");
     assert!(touching > 200, "{touching} ticks with characters in touch");
 }
 
