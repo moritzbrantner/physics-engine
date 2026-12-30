@@ -1054,6 +1054,50 @@ fn character_batches_scale_with_movers_and_density_not_with_the_world() {
     );
 }
 
+/// A move that runs into another character never steps: only static surfaces are stepped onto,
+/// so no step test is made against the character and stepping costs a walker in a press nothing.
+#[test]
+fn a_walker_pressed_against_a_character_asks_no_step_test() {
+    let work = |autostep: Option<Autostep>| {
+        let mut w = World::new(Config {
+            gravity: V::ZERO,
+            ..Config::default()
+        })
+        .unwrap();
+        w.add_body(Body::keyed(
+            1,
+            Shape::Box(V(10.0, 0.5, 10.0)),
+            V(0.0, -0.5, 0.0),
+            0.0,
+        ))
+        .unwrap();
+        let settings = w.character_settings();
+        let rest = 0.9 + settings.offset;
+        let [walker, _] = [(2, 0.0), (3, 0.6 + settings.offset)].map(|(key, x)| {
+            let mut body = Body::keyed(key, Shape::capsule(0.6, 0.3), V(x, rest, 0.3), 1.0);
+            body.external = true;
+            let id = w.add_body(body).unwrap();
+            w.add_character(id, settings).unwrap();
+            id
+        });
+        let step = CharacterMove {
+            body: walker,
+            desired: V(0.05, -0.004, 0.0),
+            exclude: None,
+            autostep,
+        };
+        let mut out: Vec<CharacterMoveResult> = Vec::new();
+        let (_, exact, _) = counted(|| w.move_characters(&[step], &mut out).unwrap());
+        assert!(out[0].contacts >= 2, "{:?}", out[0]);
+        exact
+    };
+    let stepping = Autostep {
+        max_height: 0.45,
+        min_width: 0.2,
+    };
+    assert_eq!(work(Some(stepping)), work(None));
+}
+
 /// Lattice spacing of a cluster: characters 0.2 m wide, so 0.09 m apart; four in a row span
 /// 0.87 m, inside the 0.905 m a 1 m diagonal move's swept bounds reach.
 const CLUSTER_SPACING: f32 = 0.29;
