@@ -3,7 +3,6 @@
 //! Parcels carry each other along, share the space under a ceiling and swirl.
 
 use super::grid::Grid;
-use super::liquid::Vapour;
 use super::noise::{disc, eddy};
 use super::touch::{Impact, Movers, Planes, Support, ahead, overlapping, support_of};
 use crate::approximate::{Error, QueryFilter, Real, Vector, World};
@@ -118,8 +117,6 @@ pub struct Condensate {
 
 /// Air at 293 K, kg/m³.
 const AIR: Real = 1.2;
-/// Steam as it leaves boiling water, kg/m³.
-const STEAM: Real = 0.6;
 /// Dimmer than this over its own width a parcel is gone.
 const UNSEEN: Real = 0.01;
 /// Condensed water is given out in drops of this many kilograms.
@@ -270,29 +267,6 @@ impl Gas {
         parcel.extinction = self.extinction(&parcel);
         self.parcels.push(parcel);
         Ok(id)
-    }
-
-    /// Takes over what a [`Liquid`](super::Liquid) boiled off: each puff at the size its steam
-    /// has, pushed upwards by its own expansion.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidInput`] for vapour out of range; the puffs before it are added.
-    pub fn add_vapour(&mut self, vapour: &[Vapour]) -> Result<(), Error> {
-        for v in vapour {
-            let radius = libm::cbrtf(v.mass / STEAM / 4.188_79).min(WIDEST);
-            let (x, z) = disc(self.next_id, 60);
-            let up = -self.config.gravity.unit();
-            self.add(ParcelDesc {
-                position: v.position + up * (0.5 * radius * self.unit),
-                velocity: v.velocity * 0.3 + (up + Vector(x, 0.0, z) * 0.5) * (0.6 * self.unit),
-                radius: radius * self.unit,
-                temperature: v.temperature,
-                load: v.mass,
-                tag: v.tag,
-            })?;
-        }
-        Ok(())
     }
 
     /// A shock from `centre`: parcels within `radius` are driven away from it, at `speed`

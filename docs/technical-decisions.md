@@ -149,12 +149,14 @@ read it, through the same queries games use. So worlds, steps, checkpoints and t
 before, and a game without fluids pays nothing. Fluids report what they touch; damage, pushes and
 sound stay in the games.
 
-- **Particles and films, not a grid.** Games spray litres over scenes of tens of metres. Droplets cost by
-  what moves, need no domain, and lie on any surface the world has. In the air they are position-based
-  fluids; on a surface a shallow-water film, because centimetre particles cannot stand 8 mm deep.
+- **Droplets and puddles, not a grid.** Games spray litres over scenes of tens of metres. What moves costs,
+  no domain is needed, and liquid lies on any surface the world has.
+- **As simple as it can be** (owner, 2026-12-31: "We don't need splash or something, we need a very
+  simplified model"). The first version (#668) was a position-based fluid with a shallow-water film,
+  splashes, cohesion, viscosity and boiling. Droplets now fly alone and lie down as a few broad puddles.
 - **No Rapier oracle.** Rapier has no fluids, so D4's scenarios and speed gate do not apply. The tests
-  (`tests/fluids.rs`) judge against conservation, statics and closed forms: a level basin, a jet's
-  parabola, a film's speed down a slope, a thermal's height over time. Cost is held by the
+  (`tests/fluids.rs`) judge against conservation, statics and closed forms: a round pool, a jet's
+  parabola, a puddle's speed down a slope, a thermal's height over time. Cost is held by the
   `liquid-step` work contract.
 - **Bodies are not pushed.** Until a game needs it, `impacts` is enough to apply an impulse.
 

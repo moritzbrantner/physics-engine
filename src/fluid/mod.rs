@@ -1,7 +1,7 @@
 //! Liquids and gases as particles that collide with an [`approximate::World`](crate::approximate).
 //!
-//! - [`Liquid`]: droplets that fly, splash, merge into an incompressible body of liquid, spread
-//!   over a floor down to a film, run down slopes and walls, pour off ledges, evaporate and boil.
+//! - [`Liquid`]: droplets that fly on their own and lie down as puddles, which widen to a film,
+//!   overflow, slide down slopes and walls, and pour off ledges.
 //! - [`Gas`]: warm parcels of steam or smoke that rise by their buoyancy, take in the air they
 //!   pass, spread under ceilings, find openings, cool, thin out and condense on what they touch.
 //!
@@ -21,5 +21,5 @@ mod noise;
 mod touch;
 
 pub use gas::{Condensate, Gas, GasConfig, Parcel, ParcelDesc};
-pub use liquid::{Droplet, DropletDesc, Liquid, LiquidConfig, Nozzle, Substance, Vapour};
+pub use liquid::{Droplet, DropletDesc, Liquid, LiquidConfig, Nozzle, Puddle};
 pub use touch::{Impact, Support};

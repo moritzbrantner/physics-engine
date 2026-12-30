@@ -111,12 +111,10 @@ counters! {
     /// Checkpoint body records visited to resolve saved terrain and hull slots during enumeration or restore.
     CheckpointGeometryProbes,
     /// Rays a [`fluid`](crate::fluid) casts against the world, one or two per moving particle
-    /// per substep.
+    /// a step.
     FluidRays,
-    /// Neighbours within reach a fluid's moving particles find, per substep.
-    FluidNeighbours,
 }
-const COUNTERS: usize = Counter::FluidNeighbours as usize + 1;
+const COUNTERS: usize = Counter::FluidRays as usize + 1;
 
 #[cfg(feature = "work-counters")]
 std::thread_local! {

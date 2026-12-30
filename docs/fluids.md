@@ -1,20 +1,19 @@
 # Fluids
 
-`physics_engine::fluid` simulates liquids and gases that a game pours, sprays, boils and vents: acid
-from a gun, water down steps, blood, steam from a pipe, smoke. A `Liquid` is a set of droplets, a `Gas`
-a set of parcels. Both step **beside** a `World`: they read its surfaces through its queries and never
-change it. What they do to bodies is the game's to decide from what they report. The way fluids are
-modelled here is [D9](technical-decisions.md).
+`physics_engine::fluid` simulates liquids and gases that a game pours, sprays and vents: acid from a
+gun, water down steps, blood, steam from a pipe, smoke. A `Liquid` is droplets and the puddles they
+leave, a `Gas` a set of parcels. Both step **beside** a `World`: they read its surfaces through its
+queries and never change it. What they do to bodies is the game's to decide from what they report. The way
+fluids are modelled here is [D9](technical-decisions.md).
 
 ```rust
 use physics_engine::approximate::{Body, Config, Shape, Vector as V, World};
-use physics_engine::fluid::{Gas, GasConfig, Liquid, LiquidConfig, Nozzle, Substance};
+use physics_engine::fluid::{Gas, GasConfig, Liquid, LiquidConfig, Nozzle, ParcelDesc};
 
 let mut world = World::new(Config::default())?;
 world.add_body(Body::new(Shape::HalfSpace, V::ZERO, 0.0))?;
 
-let acid = Substance { viscosity: 6.0, boils_at: None, ..Substance::default() };
-let mut liquid = Liquid::new(&world, LiquidConfig::default(), &[acid, Substance::default()])?;
+let mut acid = Liquid::new(&world, LiquidConfig { friction: 10.0, lasts: 11.0, ..Default::default() })?;
 let mut steam = Gas::new(&world, GasConfig::default())?;
 
 for _ in 0..60 {
@@ -23,43 +22,43 @@ for _ in 0..60 {
         velocity: V(8.0, 0.0, 0.0),
         radius: 0.03,
         spread: 0.02,
-        rate: 120.0, // droplets a second: here 15 litres
-        substance: 0,
-        temperature: None,
-        tag: 7, // who poured it
+        rate: 60.0,       // droplets a second
+        volume: 0.000_25, // of a quarter of a litre
+        tag: 7,           // who poured it
     };
-    liquid.pour(&nozzle, 1.0 / 60.0)?;
-    liquid.step(&world, 1.0 / 60.0)?;
-    steam.add_vapour(liquid.vapour())?;
+    acid.pour(&nozzle, 1.0 / 60.0)?;
+    acid.step(&world, 1.0 / 60.0)?;
+    for hit in acid.impacts() {
+        // A droplet met `hit.body`: damage, a sound, a wisp of steam.
+        steam.add(ParcelDesc {
+            position: hit.point + hit.normal * 0.1,
+            velocity: V::Y,
+            radius: 0.1,
+            temperature: 370.0,
+            load: 0.002,
+            tag: hit.tag,
+        })?;
+    }
     steam.step(&world, 1.0 / 60.0)?;
 }
-for hit in liquid.impacts() { /* a droplet met `hit.body`: damage, sound, a hiss */ }
 # Ok::<(), physics_engine::approximate::Error>(())
 ```
 
 ## Liquid
 
-A droplet holds `spacing³` of liquid (0.05 scene metres: an eighth of a litre) and less as it dries.
+The model is as simple as spilt liquid allows: no droplet knows another.
 
-- **In the air** droplets are position-based fluid particles (Macklin and Müller 2013): a density
-  constraint keeps the liquid from being squeezed, cohesion draws a jet into drops, neighbours share
-  their motion by the substance's viscosity.
-- **On a surface** a droplet is a patch of film. The film's depth is the liquid within reach over the
-  area it covers, and the droplets of one surface push each other apart by the difference in depth, as
-  in shallow water, until the liquid stands `film` deep (8 mm). So a splash spreads into a puddle,
-  runs down slopes and walls against friction and adhesion, gathers in hollows and pours over edges.
-- **Contact** is a ray along each droplet's way, so a fast jet does not pass through a thin wall, and an
-  overlap test only near bodies that move. A droplet that arrives fast throws off part of its speed
-  (`splash`).
-- **Rest**: a droplet that lies still sleeps and casts no more rays. A moving body, a neighbour in
-  motion, `blast`, or the loss of its surface wakes it.
-- **Heat**: `heat` warms droplets in a ball, `Droplet::temperature` can be set through `retain`, and a
-  substance past `boils_at` gives off `vapour` against its latent heat. `evaporation` dries puddles.
+- **A droplet** flies its parabola until a ray along its way meets a surface. It does not splash. `impacts`
+  reports what it met; under a ceiling it drops off again.
+- **A puddle** is a disc on one surface, `film` deep (8 mm) and up to `widest` (0.4 m) in radius. What lands
+  within that distance of its middle joins it. What lands on a full one lies down beside it, past the full
+  ones, down a step, or over the edge, so a pool is several puddles and spreads as more is poured.
+- **On a slope** or a wall a puddle slides at `g · sin(a) / friction`. Where the slope ends, at another
+  surface or an edge, it stops and empties there, a sixteenth of a full puddle a step.
+- **At rest** it costs nothing until static geometry changes. On a body that moves it rides along.
+- Liquid is gone after `lasts` seconds. Liquid of different `tag`s does not mix.
 
-A `Substance` says how a liquid behaves: `viscosity` is how fast neighbouring droplets take each other's
-velocity (1/s: 2 for water, 200 for slime), `friction` how fast a surface stops a film (1/s, so it runs
-down a slope of angle a at `g · sin(a) / friction`). Several substances share a `Liquid` and push each
-other.
+With `puddles: 0` droplets vanish where they land: a jet that is only drawn.
 
 ## Gas
 
@@ -79,16 +78,16 @@ with `dryness: 0` it is smoke.
   metres. The world's own gravity is not read, because games that integrate their characters themselves
   leave it zero.
 - The same calls give the same bits on one build and target, for a clone too, and the pinned
-  [cross-target hash](numerics.md#portable-float-math-576) covers a jet and its steam. `Liquid` and `Gas` are
+  [cross-target hash](numerics.md#portable-float-math-576) covers a jet and steam. `Liquid` and `Gas` are
   `Clone`; they are not part of a world checkpoint.
 - A step that fails (a query that found no answer) leaves the fluid as it was.
-- Work follows the droplets in motion: one or two rays each per substep and their neighbours, neither the
-  size of the world nor the puddles at rest (`liquid-step` in `.performance/contract.json`). The step
-  passes once over the world's bodies to find those that move.
-- `capacity` bounds both; past it the oldest go.
+- A liquid's work follows what moves: a ray for each droplet, two for each puddle that slides, neither the
+  size of the world nor the puddles at rest (`liquid-step` in `.performance/contract.json`).
+- `droplets`, `puddles` and the gas's `capacity` bound them; past those the oldest go.
 
 ## What it is not
 
 Fluids do not push bodies: a body floats by its `Medium`, and a game that wants a jet to shove a crate
 applies the impulse from `impacts`. A deep pool is better as a `Medium` with a drawn surface than as
-droplets. Pressure does not travel through a closed pipe.
+droplets. Pressure does not travel through a closed pipe. Droplets do not splash, hold
+together or push each other, and liquid does not boil: a game that wants steam adds parcels.

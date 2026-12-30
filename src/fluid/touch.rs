@@ -124,9 +124,6 @@ impl Movers {
                 .map(|(min, max)| (min - m, max + m)),
         );
     }
-    pub fn bounds(&self) -> &[(Vector, Vector)] {
-        &self.bounds
-    }
     pub fn reach(&self, p: Vector) -> bool {
         self.bounds.iter().any(|(min, max)| {
             min.0 <= p.0
