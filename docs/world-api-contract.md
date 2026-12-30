@@ -304,13 +304,13 @@ leads downhill, as Rapier's non-slip slopes: a slide that would point down the s
 its part along the slope's contour. Only static bodies are such ground: another character's
 rounded top is none, however level the contact, so a character that comes down on one slides off
 it as off a wall and nobody rests on a head (exactly over its middle, where nothing leans, it
-stays until it steers). The grounded test judges an edge as the slide does, with the capsule
-inflated by `offset`: the bare capsule of the support cast meets a box's top edge a little lower
-and so leaning more, and an edge it finds too steep by no more than that is asked again as the
-slide meets it (one more cast, only then). So wherever the non-slip rule rests a character on an
-edge it is grounded, and where it is not grounded it slides off. A consumer's own bare cast
-judged by `World::support_of` or `World::walkable_support` still finds such an edge too steep
-(the level part of its contact normal up to `1 + offset / radius` times the limit's sine). A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
+stays until it steers). The slide judges a contact with the capsule
+inflated by `offset`, the grounded test with the bare capsule, which meets a box's top edge a
+little lower and so leaning more: where the level part of the bare contact's normal is between
+the limit's sine and `1 + offset / radius` times it (1.9 mm of a 0.32 m capsule's place beyond
+the edge at 50°) the non-slip rule rests a character that is not grounded (open, pinned ignored
+in `tests/character_hold.rs`; the grounded test stays what a consumer's own bare cast judged by
+`World::support_of` finds). A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
 stake's tip, is no walkable support though its contact normal points up (#603): a character on
 it is not grounded, does not snap to it and is not held there by the non-slip rule, and the
 descent it blocks runs off it (down the touched face, or along the ridge two such points make,
