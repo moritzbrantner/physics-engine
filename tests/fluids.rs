@@ -6,7 +6,7 @@ use physics_engine::approximate::{
     Body, Config, HeightfieldDesc, Material, Quaternion, Shape, Vector as V, World,
 };
 use physics_engine::fluid::{
-    DropletDesc, Gas, GasConfig, Liquid, LiquidConfig, Nozzle, ParcelDesc, Substance,
+    DropletDesc, Gas, GasConfig, Liquid, LiquidConfig, Nozzle, ParcelDesc,
 };
 
 const DT: f64 = 1.0 / 60.0;
@@ -25,296 +25,198 @@ fn wall(world: &mut World, half: V, at: V) -> BodyId {
         .unwrap()
 }
 
-/// `n³` full droplets as a block standing on y = 0 about (x, z).
-fn block(liquid: &mut Liquid, n: i32, x: f32, z: f32) {
-    let s = liquid.spacing();
-    for j in 0..n {
-        for i in 0..n {
-            for k in 0..n {
-                let at = V(
-                    x + (i as f32 - 0.5 * n as f32) * s,
-                    (j as f32 + 0.5) * s,
-                    z + (k as f32 - 0.5 * n as f32) * s,
-                );
-                liquid.add(DropletDesc::new(at, V::ZERO)).unwrap();
-            }
-        }
-    }
-}
-
 fn run(liquid: &mut Liquid, world: &World, seconds: f64) {
     for _ in 0..(seconds / DT) as u32 {
         liquid.step(world, DT).unwrap();
     }
 }
 
-/// Half the widths that hold 90 % of the droplets, along x and z.
-fn reach(liquid: &Liquid) -> (f32, f32) {
-    let width = |axis: fn(&V) -> f32| {
-        let mut at: Vec<f32> = liquid
-            .droplets()
-            .iter()
-            .map(|d| axis(&d.position))
-            .collect();
-        at.sort_by(f32::total_cmp);
-        0.5 * (at[at.len() * 95 / 100] - at[at.len() * 5 / 100])
-    };
-    (width(|p| p.0), width(|p| p.2))
+/// A quarter of a litre at `at`, let go.
+fn drop(at: V) -> DropletDesc {
+    DropletDesc {
+        position: at,
+        velocity: V::ZERO,
+        volume: 0.000_25,
+        age: 0.0,
+        tag: 0,
+    }
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1e-3 * b
 }
 
 #[test]
-fn a_block_of_water_collapses_into_a_round_film_and_comes_to_rest() {
+fn water_poured_on_one_spot_spreads_as_a_round_film_and_comes_to_rest() {
     let world = world();
-    let mut water = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
-    block(&mut water, 8, 0.0, 0.0);
-    let volume = water.volume();
-    let (start, _) = reach(&water);
-    run(&mut water, &world, 1.0);
-    let (early, _) = reach(&water);
-    run(&mut water, &world, 9.0);
-    let (x, z) = reach(&water);
-    println!(
-        "reach {start} → {early} → {x} × {z}, moving {}",
-        water.moving()
-    );
-    assert!(
-        early > 1.8 * start && x >= early,
-        "it spreads: {start} {early} {x}"
-    );
-    assert!((x / z - 1.0).abs() < 0.2, "evenly: {x} {z}");
-    assert_eq!(water.volume(), volume, "nothing is lost");
-    // 64 litres, a film 8 mm deep: a disc 1.6 m in radius. Friction stops it somewhat short.
-    let mut depths: Vec<f32> = water.droplets().iter().map(|d| d.depth).collect();
-    depths.sort_by(f32::total_cmp);
-    let median = depths[depths.len() / 2];
-    println!("median depth {median}");
-    assert!((0.004..0.03).contains(&median), "{median}");
-    assert!(
-        water.moving() * 20 < water.droplets().len(),
-        "at rest: {}",
-        water.moving()
-    );
-    for d in water.droplets() {
-        assert!(
-            (d.position.1 - water.radius()).abs() < 0.3 * water.radius(),
-            "{:?}",
-            d.position
-        );
+    let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
+    for _ in 0..256 {
+        water.add(drop(V(0.0, 1.0, 0.0))).unwrap();
+        water.step(&world, DT).unwrap();
+    }
+    run(&mut water, &world, 4.0);
+    assert!(water.droplets().is_empty());
+    assert_eq!(water.moving(), 0);
+    assert!(close(water.volume(), 0.064), "nothing is lost");
+    // 64 litres 8 mm deep are 8 m²: a disc 1.6 m in radius.
+    let far = |axis: fn(V) -> f32| {
+        let rims = water.puddles().iter().map(|p| axis(p.point) + p.radius);
+        rims.fold(0.0_f32, f32::max)
+    };
+    let rims = [far(|p| p.0), far(|p| -p.0), far(|p| p.2), far(|p| -p.2)];
+    println!("{} puddles, rims at {rims:?}", water.puddles().len());
+    assert!(rims.iter().all(|r| (1.0..2.8).contains(r)), "{rims:?}");
+    for p in water.puddles() {
+        assert!((0.007..0.02).contains(&p.depth), "{p:?}");
+        assert!(p.point.1.abs() < 1e-4 && p.normal == V::Y);
     }
 }
 
 #[test]
-fn water_in_a_basin_stays_in_stands_level_and_is_not_squeezed() {
+fn water_in_a_basin_stays_in_and_stands_deeper() {
     let mut world = world();
     for (half, at) in [
-        (V(0.05, 0.5, 0.35), V(-0.3, 0.5, 0.0)),
-        (V(0.05, 0.5, 0.35), V(0.3, 0.5, 0.0)),
-        (V(0.35, 0.5, 0.05), V(0.0, 0.5, -0.3)),
-        (V(0.35, 0.5, 0.05), V(0.0, 0.5, 0.3)),
+        (V(0.05, 0.5, 0.65), V(-0.6, 0.5, 0.0)),
+        (V(0.05, 0.5, 0.65), V(0.6, 0.5, 0.0)),
+        (V(0.65, 0.5, 0.05), V(0.0, 0.5, -0.6)),
+        (V(0.65, 0.5, 0.05), V(0.0, 0.5, 0.6)),
     ] {
         wall(&mut world, half, at);
     }
-    let mut water = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
-    block(&mut water, 9, 0.0, 0.0);
-    // Dropped in off-centre: a second block above one side.
-    let s = water.spacing();
-    for d in 0..200 {
-        let at = V(
-            -0.2 + (d % 5) as f32 * s,
-            0.6 + (d / 25) as f32 * s,
-            -0.2 + (d / 5 % 5) as f32 * s,
-        );
-        water.add(DropletDesc::new(at, V::ZERO)).unwrap();
+    let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
+    for _ in 0..200 {
+        water.add(drop(V(0.1, 0.8, 0.0))).unwrap();
+        water.step(&world, DT).unwrap();
     }
-    run(&mut water, &world, 6.0);
-    let mut top = [[0.0_f32; 2]; 2];
-    for d in water.droplets() {
-        let p = d.position;
-        assert!(
-            p.0.abs() < 0.25 && p.2.abs() < 0.25 && p.1 > 0.0,
-            "it leaked: {p:?}"
-        );
-        let quarter = &mut top[usize::from(p.0 > 0.0)][usize::from(p.2 > 0.0)];
-        *quarter = quarter.max(p.1);
+    run(&mut water, &world, 2.0);
+    assert!(close(water.volume(), 0.05));
+    for p in water.puddles() {
+        assert!(p.point.0.abs() < 0.55 && p.point.2.abs() < 0.55, "{p:?}");
+        assert!(p.point.1.abs() < 1e-4, "{p:?}");
     }
-    let heights = [top[0][0], top[0][1], top[1][0], top[1][1]];
-    let (low, high) = heights
-        .iter()
-        .fold((9.0_f32, 0.0_f32), |(l, h), &y| (l.min(y), h.max(y)));
-    // 929 droplets of 1/8 litre over 0.25 m²: 0.46 m deep.
-    let ideal = water.volume() / 0.25;
-    println!("surface {low}..{high}, ideal {ideal}");
-    assert!(high - low < 1.5 * s, "level: {heights:?}");
-    assert!(
-        (0.75..1.3).contains(&(high / ideal)),
-        "neither squeezed nor swollen: {high} {ideal}"
-    );
+    let deepest = water.puddles().iter().map(|p| p.depth).fold(0.0, f32::max);
+    assert!(deepest > 0.012, "50 litres on 1.2 m²: {deepest}");
 }
 
 #[test]
-fn a_film_runs_down_a_slope_at_the_speed_its_friction_allows() {
+fn a_puddle_slides_down_a_slope_at_the_speed_its_friction_allows() {
     for degrees in [10.0_f32, 25.0] {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let sin = degrees.to_radians().sin();
         let (s2, c2) = (0.5 * degrees.to_radians()).sin_cos();
         let mut world = World::new(Config::default()).unwrap();
         let mut slab = Body::new(Shape::Box(V(40.0, 0.5, 10.0)), V::ZERO, 0.0);
         // Turned about z: downhill is −x.
         slab.orientation = Quaternion(0.0, 0.0, s2, c2);
         world.add_body(slab).unwrap();
-        let mut water =
-            Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
-        for k in 0..30 {
-            let along = 10.0 + 0.1 * (k % 6) as f32;
-            let at = V(
-                along * cos - 0.53 * sin,
-                along * sin + 0.53 * cos,
-                0.1 * (k / 6) as f32,
-            );
-            water.add(DropletDesc::new(at, V::ZERO)).unwrap();
-        }
-        run(&mut water, &world, 3.0);
-        let n = water.droplets().len() as f32;
-        let mean = water
-            .droplets()
-            .iter()
-            .map(|d| d.velocity.length())
-            .sum::<f32>()
-            / n;
-        let film = 9.81 * sin / Substance::default().friction;
-        println!("{degrees}°: {mean} m/s, a film {film}");
-        assert!(
-            water
-                .droplets()
-                .iter()
-                .all(|d| d.support.is_some() && d.velocity.1 < 0.0)
-        );
-        assert!((0.8..1.8).contains(&(mean / film)), "{mean} {film}");
+        let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
+        water.add(drop(V(5.0, 5.0, 0.0))).unwrap();
+        run(&mut water, &world, 1.5);
+        let from = water.puddles()[0].point;
+        run(&mut water, &world, 1.0);
+        let p = water.puddles()[0];
+        let film = 9.81 * sin / LiquidConfig::default().friction;
+        println!("{degrees}°: {:?}, a film {film}", p.velocity);
+        assert!(p.velocity.0 < 0.0 && p.velocity.1 < 0.0);
+        assert!(((p.velocity.length()) / film - 1.0).abs() < 1e-3);
+        assert!(((p.point - from).length() / film - 1.0).abs() < 0.01);
     }
 }
 
 #[test]
-fn a_jet_flies_its_parabola_wets_the_wall_and_runs_down_to_a_pool() {
+fn a_jet_flies_its_parabola_and_runs_down_the_wall_to_a_pool() {
     let mut world = world();
     wall(&mut world, V(0.1, 2.0, 3.0), V(3.1, 2.0, 0.0));
-    let mut water = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
+    let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
     let nozzle = Nozzle {
         position: V(0.0, 1.0, 0.0),
         velocity: V(9.0, 2.0, 0.0),
         radius: 0.02,
         spread: 0.01,
         rate: 180.0,
-        substance: 0,
-        temperature: None,
+        volume: 0.000_125,
         tag: 7,
     };
     let mut hits = Vec::new();
     for _ in 0..60 {
         water.pour(&nozzle, DT).unwrap();
         water.step(&world, DT).unwrap();
-        hits.extend(
-            water
-                .impacts()
-                .iter()
-                .copied()
-                .filter(|hit| hit.normal.0 < -0.9 && hit.velocity.0 > 8.0),
-        );
+        hits.extend(water.impacts().iter().copied());
     }
-    assert_eq!(water.droplets().len(), 180);
-    assert!(hits.len() > 80, "{}", hits.len());
-    assert!(hits.iter().all(|hit| hit.tag == 7 && hit.mass > 0.12));
+    assert!(hits.len() > 110, "{}", hits.len());
+    assert!(hits.iter().all(|hit| hit.tag == 7 && hit.normal.0 < -0.9));
+    assert!(hits.iter().all(|hit| close(hit.mass, 0.125)));
     // 3 m at 9 m/s: a third of a second, y = 1 + 2/3 − 9.81/18.
     let mean = hits.iter().map(|hit| hit.point.1).sum::<f32>() / hits.len() as f32;
     let exact = 1.0 + 2.0 / 3.0 - 9.81 / 18.0;
     println!("strikes at {mean}, the parabola at {exact}");
-    assert!((mean - exact).abs() < 0.06, "{mean} {exact}");
-    run(&mut water, &world, 5.0);
-    let down = water
-        .droplets()
-        .iter()
-        .filter(|d| d.position.1 < 0.06)
-        .count();
-    println!("{down} of 180 on the floor, moving {}", water.moving());
-    assert!(down > 170, "it runs down the wall: {down}");
-    assert!(
-        water.droplets().iter().all(|d| d.position.0 < 3.0),
-        "never through the wall"
-    );
+    assert!((mean - exact).abs() < 0.02, "{mean} {exact}");
+    assert!(water.puddles().iter().any(|p| p.velocity.1 < -1.0));
+    run(&mut water, &world, 3.0);
+    assert_eq!(water.moving(), 0);
+    assert!(close(water.volume(), 180.0 * 0.000_125));
+    for p in water.puddles() {
+        assert!(p.normal == V::Y && p.point.0 < 3.0, "{p:?}");
+    }
 }
 
 #[test]
-fn a_pool_pours_off_a_ledge_and_falls_when_its_floor_goes() {
+fn a_pool_pours_off_a_ledge_drips_off_a_ceiling_and_falls_when_its_floor_goes() {
     let mut world = world();
     let table = wall(&mut world, V(0.5, 0.05, 0.5), V(0.0, 1.0, 0.0));
-    let mut water = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
-    let s = water.spacing();
-    for k in 0..512 {
-        let at = V(
-            (k % 8) as f32 * s - 0.2,
-            1.08 + (k / 64) as f32 * s,
-            (k / 8 % 8) as f32 * s - 0.2,
-        );
-        water.add(DropletDesc::new(at, V::ZERO)).unwrap();
+    let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
+    for _ in 0..256 {
+        water.add(drop(V(0.1, 1.5, 0.0))).unwrap();
+        water.step(&world, DT).unwrap();
     }
-    run(&mut water, &world, 8.0);
-    let on_table = water
-        .droplets()
-        .iter()
-        .filter(|d| d.position.1 > 1.0)
-        .count();
-    let on_floor = water
-        .droplets()
-        .iter()
-        .filter(|d| d.position.1 < 0.1)
-        .count();
-    println!(
-        "{on_table} stay on the table, {on_floor} ran off it, moving {}",
-        water.moving()
-    );
-    // A film 8 mm deep over 1 m² is 64 droplets; friction leaves some more.
-    assert!((30..260).contains(&on_table), "{on_table}");
-    assert!(on_floor > 200, "{on_floor}");
+    run(&mut water, &world, 2.0);
+    let above = |w: &Liquid| {
+        let on = w.puddles().iter().filter(|p| p.point.1 > 1.0);
+        on.map(|p| p.volume).sum::<f32>()
+    };
+    let on_table = above(&water);
+    println!("{on_table} m³ stay on the table");
+    // 8 mm on 1 m², and what of its puddles hangs over.
+    assert!((0.003..0.025).contains(&on_table), "{on_table}");
+    assert!(close(water.volume(), 0.064));
+    // From below it only drips.
+    let up = DropletDesc {
+        velocity: V(0.0, 6.0, 0.0),
+        ..drop(V(0.0, 0.5, 0.0))
+    };
+    water.add(up).unwrap();
+    for _ in 0..60 {
+        water.step(&world, DT).unwrap();
+        assert!(water.puddles().iter().all(|p| p.normal == V::Y));
+    }
     world.remove_body(table).unwrap();
     run(&mut water, &world, 1.5);
-    assert!(
-        water.droplets().iter().all(|d| d.position.1 < 0.3),
-        "nothing hangs in the air"
-    );
-}
-
-#[test]
-fn resting_water_costs_nothing_until_a_body_or_a_shock_moves_it() {
-    let mut world = world();
-    let mut water = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
-    block(&mut water, 5, 0.0, 0.0);
-    run(&mut water, &world, 8.0);
+    assert_eq!(above(&water), 0.0, "nothing hangs in the air");
     assert_eq!(water.moving(), 0);
-    let before = water.droplets().to_vec();
-    run(&mut water, &world, 1.0);
-    assert_eq!(water.droplets(), before);
-    // A character steps in: what it stands on is pushed out from under it.
-    let mut feet = Body::new(Shape::capsule(0.6, 0.3), V(0.0, 0.9, 0.0), 1.0);
-    feet.external = true;
-    let feet = world.add_body(feet).unwrap();
-    run(&mut water, &world, 0.5);
-    let inside = |w: &Liquid| {
-        w.droplets()
-            .iter()
-            .filter(|d| (d.position - V(0.0, 0.3, 0.0)).length() < 0.3)
-            .count()
-    };
-    assert_eq!(inside(&water), 0);
-    world.remove_body(feet).unwrap();
-    run(&mut water, &world, 4.0);
-    water.blast(V(0.0, 0.0, 0.0), 1.0, 5.0);
-    run(&mut water, &world, 0.2);
-    assert!(
-        water.droplets().iter().any(|d| d.position.1 > 0.2),
-        "it splashes up"
-    );
 }
 
 #[test]
-fn droplets_stay_out_of_terrain_and_gather_in_its_hollow() {
+fn a_puddle_rides_what_it_lies_on() {
+    let mut world = world();
+    let mut lift = Body::new(Shape::Box(V(1.0, 0.1, 1.0)), V(0.0, 1.0, 0.0), 1.0);
+    lift.external = true;
+    let lift = world.add_body(lift).unwrap();
+    let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
+    water.add(drop(V(0.0, 1.3, 0.0))).unwrap();
+    run(&mut water, &world, 1.0);
+    for tick in 1..=60 {
+        let at = V(tick as f32 * 0.02, 1.0 + tick as f32 * 0.01, 0.0);
+        world.set_kinematic_position(lift, at).unwrap();
+        world.step(DT).unwrap();
+        water.step(&world, DT).unwrap();
+    }
+    let p = water.puddles()[0];
+    println!("{p:?}");
+    assert_eq!(p.body, lift);
+    assert!((p.point - V(1.2, 1.7, 0.0)).length() < 0.05, "{p:?}");
+}
+
+#[test]
+fn puddles_slide_down_terrain_and_gather_in_its_hollow() {
     let mut world = World::new(Config::default()).unwrap();
     let n = 21;
     let heights: Vec<f32> = (0..n * n)
@@ -337,70 +239,46 @@ fn droplets_stay_out_of_terrain_and_gather_in_its_hollow() {
             None,
         )
         .unwrap();
-    let mut water = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
+    let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
     for k in 0..100 {
         let at = V(3.0 + 0.05 * (k % 10) as f32, 2.0, 0.05 * (k / 10) as f32);
-        water.add(DropletDesc::new(at, V::ZERO)).unwrap();
+        water.add(drop(at)).unwrap();
     }
-    run(&mut water, &world, 10.0);
-    for d in water.droplets() {
-        let p = d.position;
-        let from_middle = (p.0 * p.0 + p.2 * p.2).sqrt();
-        assert!(from_middle < 1.2, "it ran down: {p:?}");
-        assert!(p.1 > 0.0, "above the ground: {p:?}");
+    run(&mut water, &world, 15.0);
+    assert!(close(water.volume(), 0.025));
+    for p in water.puddles() {
+        let from_middle = p.point.0.hypot(p.point.2);
+        assert!(from_middle < 1.3, "it ran down: {p:?}");
     }
 }
 
 #[test]
-fn honey_spreads_slower_than_water() {
+fn liquid_goes_after_its_time_keeps_its_mark_and_may_leave_no_puddle() {
     let world = world();
-    let after = |substance: Substance| {
-        let mut l = Liquid::new(&world, LiquidConfig::default(), &[substance]).unwrap();
-        block(&mut l, 7, 0.0, 0.0);
-        run(&mut l, &world, 0.8);
-        reach(&l).0
+    let config = LiquidConfig {
+        lasts: 2.0,
+        ..LiquidConfig::default()
     };
-    let water = after(Substance::default());
-    let honey = after(Substance {
-        viscosity: 200.0,
-        friction: 40.0,
-        splash: 0.0,
-        ..Substance::default()
-    });
-    println!("water {water}, honey {honey}");
-    assert!(honey < 0.75 * water);
-}
+    let mut water = Liquid::new(&world, config).unwrap();
+    for tag in [1, 2, 2] {
+        let d = drop(V(0.0, 0.5, 0.0));
+        water.add(DropletDesc { tag, ..d }).unwrap();
+    }
+    run(&mut water, &world, 1.0);
+    let tags: Vec<_> = water.puddles().iter().map(|p| p.tag).collect();
+    assert_eq!(tags, [1, 2], "one of each, side by side");
+    run(&mut water, &world, 0.9);
+    assert_eq!(water.puddles().len(), 2);
+    run(&mut water, &world, 0.2);
+    assert!(water.is_empty());
 
-#[test]
-fn heated_water_boils_away_into_steam_of_the_same_mass() {
-    let world = world();
-    let mut water = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
-    let mut steam = Gas::new(&world, GasConfig::default()).unwrap();
-    for k in 0..20 {
-        let at = V(0.05 * (k % 5) as f32, 0.025, 0.05 * (k / 5) as f32);
-        water.add(DropletDesc::new(at, V::ZERO)).unwrap();
-    }
-    let mass = 1000.0 * water.volume();
-    let mut given = 0.0;
-    for _ in 0..180 {
-        water.heat(V::ZERO, 3.0, 400.0);
-        water.step(&world, DT).unwrap();
-        given += water.vapour().iter().map(|v| v.mass).sum::<f32>();
-        steam.add_vapour(water.vapour()).unwrap();
-        steam.step(&world, DT).unwrap();
-    }
-    let left = 1000.0 * water.volume();
-    println!(
-        "{mass} kg: {left} left, {given} boiled, {} parcels",
-        steam.parcels().len()
-    );
-    // 80 K up to boiling, then 540 K for all of it: 3 s at 400 K/s boil all of it.
-    assert!(water.droplets().is_empty());
-    assert!((given / mass - 1.0).abs() < 0.05);
-    assert!(
-        steam.parcels().iter().any(|p| p.position.1 > 1.0),
-        "it rises"
-    );
+    let puddles = 0;
+    let mut spray = Liquid::new(&world, LiquidConfig { puddles, ..config }).unwrap();
+    spray.add(drop(V(0.0, 0.5, 0.0))).unwrap();
+    run(&mut spray, &world, 0.2);
+    assert_eq!(spray.droplets().len(), 1);
+    run(&mut spray, &world, 0.3);
+    assert!(spray.is_empty());
 }
 
 /// A warm puff of `load` kilograms.
@@ -539,7 +417,7 @@ fn steam_vanishes_in_dry_air_and_smoke_does_not() {
 
 #[test]
 fn a_clone_continues_bit_for_bit_and_units_do_not_matter() {
-    let scene = |unit: f32| {
+    let start = |unit: f32| {
         let mut world = World::new(Config {
             length_unit: unit,
             ..Config::default()
@@ -549,102 +427,103 @@ fn a_clone_continues_bit_for_bit_and_units_do_not_matter() {
             .add_body(Body::new(Shape::HalfSpace, V::ZERO, 0.0))
             .unwrap();
         wall(&mut world, V(0.1, 1.0, 1.0) * unit, V(1.0, 1.0, 0.0) * unit);
-        world
+        let liquid = Liquid::new(&world, LiquidConfig::default()).unwrap();
+        let gas = Gas::new(&world, GasConfig::default()).unwrap();
+        (world, liquid, gas)
     };
-    let pour = |liquid: &mut Liquid, gas: &mut Gas, unit: f32| {
+    let step = |world: &World, liquid: &mut Liquid, gas: &mut Gas, unit: f32| {
         let nozzle = Nozzle {
             position: V(0.0, 1.0, 0.0) * unit,
             velocity: V(4.0, 1.0, 0.0) * unit,
             radius: 0.03 * unit,
             spread: 0.05,
             rate: 100.0,
-            substance: 0,
-            temperature: Some(370.0),
+            volume: 0.000_25,
             tag: 0,
         };
         liquid.pour(&nozzle, DT).unwrap();
-        liquid.heat(V(1.0, 0.0, 0.0) * unit, 0.5 * unit, 500.0);
-        gas.add_vapour(liquid.vapour()).unwrap();
-    };
-    let start = |unit: f32| {
-        let world = scene(unit);
-        let liquid = Liquid::new(&world, LiquidConfig::default(), &[Substance::default()]).unwrap();
-        let gas = Gas::new(&world, GasConfig::default()).unwrap();
-        (world, liquid, gas)
+        liquid.step(world, DT).unwrap();
+        gas.add(ParcelDesc {
+            position: V(0.0, 0.2, 0.0) * unit,
+            velocity: V::Y * unit,
+            radius: 0.1 * unit,
+            temperature: 370.0,
+            load: 0.002,
+            tag: 0,
+        })
+        .unwrap();
+        gas.step(world, DT).unwrap();
     };
     let (world, mut liquid, mut gas) = start(1.0);
     for _ in 0..90 {
-        pour(&mut liquid, &mut gas, 1.0);
-        liquid.step(&world, DT).unwrap();
-        gas.step(&world, DT).unwrap();
+        step(&world, &mut liquid, &mut gas, 1.0);
     }
     let (mut liquid2, mut gas2) = (liquid.clone(), gas.clone());
     for _ in 0..60 {
-        for (l, g) in [(&mut liquid, &mut gas), (&mut liquid2, &mut gas2)] {
-            pour(l, g, 1.0);
-            l.step(&world, DT).unwrap();
-            g.step(&world, DT).unwrap();
-        }
+        step(&world, &mut liquid, &mut gas, 1.0);
+        step(&world, &mut liquid2, &mut gas2, 1.0);
     }
     assert_eq!(liquid.droplets(), liquid2.droplets());
+    assert_eq!(liquid.puddles(), liquid2.puddles());
     assert_eq!(gas.parcels(), gas2.parcels());
 
-    // The same scene in centimetres: the same picture, to what rounding makes of a splash.
+    // The same scene in centimetres: the same picture.
     let (world, mut cm, mut cm_gas) = start(100.0);
     for _ in 0..150 {
-        pour(&mut cm, &mut cm_gas, 100.0);
-        cm.step(&world, DT).unwrap();
-        cm_gas.step(&world, DT).unwrap();
+        step(&world, &mut cm, &mut cm_gas, 100.0);
     }
     let mean = |l: &Liquid| {
-        let sum = l.droplets().iter().fold(V::ZERO, |sum, d| sum + d.position);
-        sum / l.droplets().len() as f32
+        let sum = |sum: V, p: &physics_engine::fluid::Puddle| sum + p.point * p.volume;
+        l.puddles().iter().fold(V::ZERO, sum) / l.volume()
     };
     let (a, b) = (mean(&liquid), mean(&cm) / 100.0);
     println!("metres {a:?}, centimetres {b:?}");
     assert!((a - b).length() < 0.05, "{a:?} {b:?}");
+    assert!((liquid.volume() / cm.volume() - 1.0).abs() < 0.01);
 }
 
 #[test]
 fn bad_input_is_refused_and_leaves_the_fluid_as_it_was() {
     let world = world();
-    let water = [Substance::default()];
+    let with = |config: LiquidConfig| Liquid::new(&world, config);
+    let config = LiquidConfig::default();
     assert!(
-        Liquid::new(
-            &world,
-            LiquidConfig {
-                spacing: 0.0,
-                ..LiquidConfig::default()
-            },
-            &water
-        )
+        with(LiquidConfig {
+            film: 0.0,
+            ..config
+        })
         .is_err()
     );
-    assert!(Liquid::new(&world, LiquidConfig::default(), &[]).is_err());
-    let mut liquid = Liquid::new(
-        &world,
-        LiquidConfig {
-            capacity: 3,
-            ..LiquidConfig::default()
-        },
-        &water,
-    )
-    .unwrap();
     assert!(
-        liquid
-            .add(DropletDesc::new(V(f32::NAN, 0.0, 0.0), V::ZERO))
-            .is_err()
+        with(LiquidConfig {
+            friction: 0.0,
+            ..config
+        })
+        .is_err()
     );
+    assert!(
+        with(LiquidConfig {
+            lasts: f32::NAN,
+            ..config
+        })
+        .is_err()
+    );
+    let mut liquid = with(LiquidConfig {
+        droplets: 3,
+        ..config
+    })
+    .unwrap();
+    assert!(liquid.add(drop(V(f32::NAN, 0.0, 0.0))).is_err());
     assert!(
         liquid
             .add(DropletDesc {
-                substance: 1,
-                ..DropletDesc::new(V::Y, V::ZERO)
+                volume: 0.0,
+                ..drop(V::Y)
             })
             .is_err()
     );
     for _ in 0..5 {
-        liquid.add(DropletDesc::new(V::Y, V::ZERO)).unwrap();
+        liquid.add(drop(V::Y)).unwrap();
     }
     assert_eq!(
         liquid.droplets().iter().map(|d| d.id).collect::<Vec<_>>(),
@@ -653,11 +532,6 @@ fn bad_input_is_refused_and_leaves_the_fluid_as_it_was() {
     let before = liquid.droplets().to_vec();
     assert!(liquid.step(&world, f64::NAN).is_err());
     assert_eq!(liquid.droplets(), before);
-    // Three on one spot part.
-    run(&mut liquid, &world, 0.5);
-    let d = liquid.droplets();
-    assert!((d[0].position - d[1].position).length() > 0.02);
-    assert!((d[1].position - d[2].position).length() > 0.02);
     assert!(
         Gas::new(
             &world,

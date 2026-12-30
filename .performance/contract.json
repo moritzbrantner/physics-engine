@@ -4766,17 +4766,17 @@
     },
     {
       "id": "liquid-step",
-      "description": "One warm fluid::Liquid::step (1/60 s, one substep) of pairs of droplets in free fall beside a town of unit boxes, with `resting` droplets at rest on the ground.",
+      "description": "One warm fluid::Liquid::step (1/60 s) of droplets in free fall beside a town of unit boxes, with `resting` puddles at rest on the ground.",
       "publicContract": "physics_engine::fluid::Liquid::step",
       "dimensions": {
         "statics": {
           "description": "static bodies in the world (doubling sizes)"
         },
         "moving": {
-          "description": "droplets in motion"
+          "description": "droplets in the air"
         },
         "resting": {
-          "description": "droplets at rest"
+          "description": "puddles at rest"
         }
       },
       "scalePoints": [
@@ -4856,27 +4856,7 @@
           "name": "rays",
           "unit": "rays",
           "signal": "operation-count",
-          "notes": "Counter::FluidRays: a new operation. One ray along a flying droplet's way per substep, one more down to the surface it lies on; a resting droplet casts none. What a ray costs is ray-first's contract. The step also passes over the world's bodies once to find those that move, which is not counted here.",
-          "growth": [
-            {
-              "dimension": "statics",
-              "bound": "constant"
-            },
-            {
-              "dimension": "moving",
-              "bound": "linear"
-            },
-            {
-              "dimension": "resting",
-              "bound": "constant"
-            }
-          ]
-        },
-        {
-          "name": "neighbours",
-          "unit": "droplets",
-          "signal": "operation-count",
-          "notes": "Counter::FluidNeighbours: droplets within reach of a moving one, found through a grid.",
+          "notes": "Counter::FluidRays: one ray along each flying droplet's way; a puddle at rest casts none, one that slides two. What a ray costs is ray-first's contract.",
           "growth": [
             {
               "dimension": "statics",

@@ -3385,48 +3385,59 @@ fn an_impulse_reaches_jointed_and_touching_sleepers_without_contact_history() {
     );
 }
 
-/// Beside a `town`, droplets at rest far apart and pairs of droplets in free fall.
+/// Beside a `town`, puddles at rest far apart and droplets in free fall.
 #[test]
 fn a_liquid_step_follows_its_moving_droplets_not_the_town_nor_the_puddles() {
-    use physics_engine::fluid::{DropletDesc, Liquid, LiquidConfig, Substance};
+    use physics_engine::fluid::{DropletDesc, Liquid, LiquidConfig};
+    let drop = |position| DropletDesc {
+        position,
+        velocity: V::ZERO,
+        volume: 0.001,
+        age: 0.0,
+        tag: 0,
+    };
     let mut samples = Vec::new();
     let points = SIZES
         .iter()
-        .map(|&s| (s, 16u64, 64u64))
-        .chain([4u64, 8, 32, 64, 128].iter().map(|&m| (12, m, 64)))
-        .chain([128u64, 256, 512].iter().map(|&r| (12, 16, r)));
-    for (log2, pairs, resting) in points {
+        .map(|&s| (s, 32u64, 64u64))
+        .chain([8u64, 16, 64, 128, 256].iter().map(|&m| (12, m, 64)))
+        .chain([128u64, 256, 512].iter().map(|&r| (12, 32, r)));
+    for (log2, moving, resting) in points {
         let mut w = town(log2);
         let floor = Body::new(Shape::HalfSpace, V(0.0, -20.0, 0.0), 0.0);
         w.add_body(floor).unwrap();
-        let mut liquid = Liquid::new(&w, LiquidConfig::default(), &[Substance::default()]).unwrap();
+        let config = LiquidConfig {
+            puddles: 1024,
+            ..LiquidConfig::default()
+        };
+        let mut liquid = Liquid::new(&w, config).unwrap();
         for r in 0..resting {
             let at = V(-10.0 - (r % 16) as f32, -19.9, (r / 16) as f32);
-            liquid.add(DropletDesc::new(at, V::ZERO)).unwrap();
+            liquid.add(drop(at)).unwrap();
         }
-        for _ in 0..600 {
+        for _ in 0..60 {
             liquid.step(&w, 1.0 / 60.0).unwrap();
         }
         assert_eq!(liquid.moving(), 0, "the puddles rest");
-        for m in 0..pairs {
-            for side in [0.0, 0.04] {
-                let at = V(-10.0 - (m % 16) as f32, 0.0, (m / 16) as f32 + side);
-                liquid.add(DropletDesc::new(at, V::ZERO)).unwrap();
-            }
+        assert_eq!(liquid.puddles().len() as u64, resting);
+        for m in 0..moving {
+            let at = V(-10.0 - (m % 16) as f32, 0.0, (m / 16) as f32);
+            liquid.add(drop(at)).unwrap();
         }
-        liquid.step(&w, 1.0 / 60.0).unwrap();
+        for _ in 0..2 {
+            liquid.step(&w, 1.0 / 60.0).unwrap();
+        }
         work::reset();
         let allocated = allocations(|| liquid.step(&w, 1.0 / 60.0).unwrap());
-        assert_eq!(liquid.moving() as u64, 2 * pairs);
+        assert_eq!(liquid.moving() as u64, moving);
         samples.push((
             vec![
                 ("statics", 1 << log2),
-                ("moving", 2 * pairs),
+                ("moving", moving),
                 ("resting", resting),
             ],
             vec![
                 ("rays", work::get(Counter::FluidRays)),
-                ("neighbours", work::get(Counter::FluidNeighbours)),
                 ("allocations", allocated),
             ],
         ));
@@ -3438,9 +3449,6 @@ fn a_liquid_step_follows_its_moving_droplets_not_the_town_nor_the_puddles() {
             ("rays", "statics", "constant"),
             ("rays", "moving", "linear"),
             ("rays", "resting", "constant"),
-            ("neighbours", "statics", "constant"),
-            ("neighbours", "moving", "linear"),
-            ("neighbours", "resting", "constant"),
             ("allocations", "", "zero"),
         ],
     );
