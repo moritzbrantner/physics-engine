@@ -29,7 +29,10 @@ pub struct CharacterSettings {
     /// Distance below the character within which it follows the ground down while grounded
     /// (`None`: never). Also the reach of the grounded test beyond `offset`.
     pub snap_to_ground: Option<Real>,
-    /// Collide-and-slide iterations per move.
+    /// Collide-and-slide passes per move, one for each surface met. Passes that are all used
+    /// up between surfaces leave a descent, which is cast once more along the line the last two
+    /// meet in. That takes two passes: with 1 nothing more is cast, and a move ends at the first
+    /// surface it meets.
     pub max_slides: u8,
     /// Planar movement: the character stays at its height and moves only horizontally. Such a
     /// character needs no floor collider and is always grounded, with `support` `None`.
@@ -1739,6 +1742,10 @@ impl World {
         let mut last_face: Option<(V, bool)> = None;
         // Whether the slide has followed a crease of two such surfaces.
         let mut creased = false;
+        // The last two surfaces the slide met that hold no character up, a face too steep to
+        // stand on or another character, by their contact normals (more than `CREASE_SIN` apart;
+        // zero: none). Ground under the character and a step-up forget them.
+        let mut walls = [V::ZERO; 2];
         for _ in 0..s.max_slides {
             path.push(pose.position);
             let length = remaining.length();
@@ -1816,6 +1823,13 @@ impl World {
             }
             result.contacts += 1;
             leaving = normal;
+            if walkable {
+                walls = [V::ZERO; 2];
+            } else if walls[1] == V::ZERO || walls[1].cross(normal).length() > CREASE_SIN {
+                walls = [walls[1], normal];
+            } else {
+                walls[1] = normal;
+            }
             if s.embedded == Embedded::Stay && hit.separation + s.offset < 0.0 {
                 // Inside the surface it runs into: Rapier's slide steps off it by its normal
                 // nudge, so a character left embedded works its way out at that rate.
@@ -1865,6 +1879,7 @@ impl World {
                 translation += lift;
                 remaining = rest - lift;
                 last_face = None;
+                walls = [V::ZERO; 2];
                 continue;
             }
             // On walkable ground the character never slips down the slope unless its
@@ -1997,18 +2012,44 @@ impl World {
 
         // Passes used up, each on a surface, leave the motion they did not resolve: the slide
         // went to and fro between surfaces that share no crease it follows (a wall and another
-        // character, the walls round a nook). What that leaves of a descent is cast once more,
-        // straight down, so only a surface that faces up ever holds a fall.
-        let fall = -remaining.dot(up);
-        if result.contacts == s.max_slides && fall > s.offset * 1e-3 {
-            let travel = match self.offset_hit(id, pose, -up * fall, s.offset, hits)? {
-                Some(hit) if hit.fraction * fall <= s.offset * 1e-2 => 0.0,
+        // character, two characters, the walls round a nook). What that leaves of a descent is
+        // cast once more, along the line the last two such surfaces meet in: both let the
+        // character go along it, straight down between upright ones, down beside a head that
+        // lies against a wall. Where that line is level it carries no descent, so a level crease
+        // still holds a fall, and only the motion's share along it is cast (a character wedged
+        // square between a wall and a head steers out along the wall). Where there is no line,
+        // or it would lead up, the descent is cast straight down, so that otherwise only a
+        // surface facing up holds a fall.
+        //
+        // No more descent is cast than the move asks for. A step-up leaves its lift as a descent
+        // for the next pass, which sets the character down on the step; one taken on the last
+        // pass keeps its lift, and this cast must not take it back and set the character down
+        // on the step's rounded edge instead. One pass alone is not used up between surfaces: with
+        // `max_slides` 1 a move ends at the first surface it meets.
+        let asked = (-desired.dot(up)).max(0.0);
+        let fall = (-remaining.dot(up)).min(asked);
+        if s.max_slides > 1 && result.contacts == s.max_slides && fall > s.offset * 1e-3 {
+            let mut cast = -up * fall;
+            let line = walls[0].cross(walls[1]);
+            if line.length() > CREASE_SIN {
+                let line = line.unit();
+                let along = line * remaining.dot(line);
+                let descent = -along.dot(up);
+                if descent > s.offset * 1e-3 {
+                    cast = along * (asked / descent).min(1.0);
+                } else if descent >= -s.offset * 1e-3 && along.length() > s.offset * 1e-3 {
+                    cast = V(along.0, along.1.min(0.0), along.2);
+                }
+            }
+            let length = cast.length();
+            let travel = match self.offset_hit(id, pose, cast, s.offset, hits)? {
+                Some(hit) if hit.fraction * length <= s.offset * 1e-2 => 0.0,
                 Some(hit) => hit.fraction.min(1.0),
                 None => 1.0,
             };
-            pose.position += -up * (fall * travel);
+            pose.position += cast * travel;
             path.push(pose.position);
-            translation += -up * (fall * travel);
+            translation += cast * travel;
         }
 
         // Balanced on points with no walkable face (#603), the descent they block runs off

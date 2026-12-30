@@ -15,7 +15,7 @@ use physics_engine::{
 
 pub const TICKS: u32 = 360;
 /// Every position of every tick, the same natively, with and without `parallel`, and on wasm32.
-pub const PINNED: u64 = 0x2db1_d8a2_2954_0c49;
+pub const PINNED: u64 = 0xbebe_3210_11f0_3543;
 
 pub const COUNT: usize = 160;
 pub const HALF: f32 = 0.58;
@@ -166,8 +166,8 @@ impl Crowd {
         }
     }
 
-    /// How many characters stand on the step where it is at least 0.2 m above the ground: they
-    /// stepped up onto it.
+    /// How many characters stand on the step where it is at least 0.2 m above the ground: most
+    /// of them stepped up onto it, the others were put down there or came up a ramp.
     pub fn on_the_step(&self) -> usize {
         (0..COUNT)
             .filter(|&k| {

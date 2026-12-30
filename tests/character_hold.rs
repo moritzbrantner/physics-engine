@@ -18,6 +18,10 @@
 //! Each test names the hold it pins; the controls around them passed before. Not covered here,
 //! because it is no defect: a level crease between two too-steep static faces holds a falling
 //! character (`tests/character_crease.rs`).
+//!
+//! What a repair of these must not do is pinned in the last sections: hold him between a head
+//! and a wall, a ledge or a second head, where he came down while heads were ground (the rests
+//! that remain there, each exactly balanced, are the controls), and take back a step-up.
 use physics_engine::{
     BodyId,
     approximate::{
@@ -568,6 +572,8 @@ fn a_jump_pressed_at_one_face_of_an_acute_pocket_comes_down() {
 
 /// The crease two upright faces meet in is as free upward as downward: the same to and fro
 /// stopped the rise of that jump in a pocket of 15° at 0.22 m. A free jump tops at 0.60 m.
+/// Only the crease rule lets a rise through (what used-up passes leave is cast for a descent
+/// alone), so this is the one test here that the rule's wider gate alone decides.
 #[test]
 fn a_jump_pressed_at_one_face_of_an_acute_pocket_rises_whole() {
     for opening in [15.0, 30.0, 45.0] {
@@ -764,6 +770,28 @@ fn a_fall_pressed_at_a_wall_of_a_nook_of_three_goes_down() {
     none(&held);
 }
 
+/// What used-up passes leave is cast for passes used up between surfaces, which takes two. With
+/// one pass a move a character has no slide at all: the move ends at the first surface it
+/// meets, so a fall pressed at a wall stays there, as it always did.
+#[test]
+fn with_one_pass_a_move_ends_at_the_first_surface() {
+    let mut w = ground();
+    let face = wall(&mut w, 2, V::Z, V::ZERO);
+    let faller = soldier(&mut w, 10, RADIUS, V(0.0, OVER, RADIUS + OFFSET));
+    let one_pass = CharacterSettings {
+        max_slides: 1,
+        ..settings()
+    };
+    w.add_character(faller, one_pass).unwrap();
+    touches(&w, faller, &[face]);
+    let mut men = [Man::falling(faller, -V::Z, 0.1)];
+    let fall = march(&mut w, &mut men, 5);
+    assert!(
+        fall.landed.is_none() && fall.drops.iter().all(|drop| *drop == 0.0),
+        "{fall:?}"
+    );
+}
+
 // ---- B1: a box's top edge ----
 
 /// A man resting on the top edge of a box 1 m high (the ground is out of the snap's reach),
@@ -958,46 +986,131 @@ fn a_faller_on_the_head_of_a_man_who_cannot_give_way_lands() {
     none(&held);
 }
 
-/// Nor is a head a step: a man walking toward the edge of a ledge 1.5 m up, where another who
-/// does not give way stands below with his head 0.3 m above the ledge, once stepped up onto
-/// that head. He goes round a man, or stops at a rider's wider top; he never rises.
+/// A man walks for three seconds toward the edge of a ledge 1.5 m up, where another of
+/// `radius` stands below, `aside` of his way, with his head 0.3 m above the ledge. Returns the
+/// most the walker rose in one move, how far above the ledge his feet got, and where and
+/// whether grounded he ended.
+fn walk_at_a_head(radius: f32, gives_way: bool, aside: f32) -> (f32, f32, V, bool) {
+    let mut w = ground();
+    w.add_body(Body::keyed(
+        2,
+        Shape::Box(V(2.0, 0.75, 2.0)),
+        V(-2.0, 0.75, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    let below = Man::standing(&mut w, 11, radius, V(radius + OFFSET, 0.0, aside));
+    if !gives_way {
+        root(&mut w, &below);
+    }
+    let walker = soldier(&mut w, 10, RADIUS, V(-1.0, 1.5 + OFFSET, 0.0));
+    let mut men = [
+        Man {
+            grounded: true,
+            ..Man::new(walker, V::X)
+        },
+        below,
+    ];
+    let (mut rose, mut top) = (0.0f32, 0.0f32);
+    for _ in 0..180 {
+        let fall = march(&mut w, &mut men, 1);
+        rose = rose.max(fall.drops[0]);
+        top = top.max(fall.feet.1 - 1.5);
+    }
+    (rose, top, feet(&w, walker), men[0].grounded)
+}
+
+/// Nor is a head a step: where the man below does not give way, the walker once stepped up
+/// onto that head and stayed there, not grounded. He goes round a man, and round a rider's
+/// wider top when it is not exactly in his way; he never rises.
 #[test]
 fn a_walker_does_not_step_onto_a_head() {
-    for radius in [RADIUS, RIDER] {
-        let mut w = ground();
-        w.add_body(Body::keyed(
-            2,
-            Shape::Box(V(2.0, 0.75, 2.0)),
-            V(-2.0, 0.75, 0.0),
-            0.0,
-        ))
-        .unwrap();
-        let below = Man::standing(&mut w, 11, radius, V(radius + OFFSET, 0.0, 0.0));
-        let stands = CharacterSettings {
-            max_push: None,
-            ..settings()
-        };
-        w.add_character(below.id, stands).unwrap();
-        let walker = soldier(&mut w, 10, RADIUS, V(-1.0, 1.5 + OFFSET, 0.0));
-        let mut men = [
-            Man {
-                grounded: true,
-                ..Man::new(walker, V::X)
-            },
-            below,
-        ];
-        let (mut rose, mut top) = (0.0f32, 0.0f32);
-        for _ in 0..180 {
-            let fall = march(&mut w, &mut men, 1);
-            rose = rose.max(fall.drops[0]);
-            top = top.max(fall.feet.1);
-        }
+    for (radius, aside) in [(RADIUS, 0.0), (RADIUS, 0.05), (RIDER, 0.05), (RIDER, 0.2)] {
+        let (rose, top, ends, grounded) = walk_at_a_head(radius, false, aside);
         assert!(
-            men[0].grounded && rose < 0.02 && top < 1.5 + 0.02,
-            "{radius} m: rose {rose} m in a move, feet up to {top} m, ends at {:?}",
-            feet(&w, walker)
+            rose < 0.02 && top < 0.02 && grounded && ends.1 < 0.01 && ends.0 > 4.0,
+            "{radius} m, {aside} m aside: rose {rose} m in a move, feet up to {top} m over the \
+             ledge, ends at {ends:?}"
         );
     }
+}
+
+/// What still holds: exactly head-on at a rider's wider top nothing leads the walker to either
+/// side of it and he may not rise over it, so he stands at the edge of the ledge, grounded,
+/// until he steers aside.
+#[test]
+fn a_walker_exactly_head_on_at_a_wider_head_stays_on_the_ledge() {
+    let (rose, top, ends, grounded) = walk_at_a_head(RIDER, false, 0.0);
+    assert!(
+        rose < 0.02 && top < 0.02 && grounded && ends.0 < 0.0,
+        "rose {rose} m in a move, feet up to {top} m over the ledge, ends at {ends:?}"
+    );
+}
+
+/// A man who gives way, as every soldier of Crusader's does, is pushed off by the walker, who
+/// follows the push along the head's rounded top: up to 31 mm in a move and 34 mm over the
+/// ledge in all, as before (the slide after a push keeps its share up the head). He never
+/// stands on the head, and goes on over the edge.
+#[test]
+fn a_walker_pushes_a_head_that_gives_way_and_rises_little() {
+    for radius in [RADIUS, RIDER] {
+        for aside in [0.0, 0.05, 0.2] {
+            let (rose, top, ends, grounded) = walk_at_a_head(radius, true, aside);
+            assert!(
+                rose < 0.035 && top < 0.04 && grounded && ends.1 < 0.01 && ends.0 > 4.0,
+                "{radius} m, {aside} m aside: rose {rose} m in a move, feet up to {top} m over \
+                 the ledge, ends at {ends:?}"
+            );
+        }
+    }
+}
+
+/// A walker at a fence 0.3 m high and 4 cm thick on the edge of a terrace, behind which a man
+/// may stand on the ground below with his head 0.55 m over the terrace. Returns the most the
+/// walker rose in one move in three seconds.
+fn walk_at_a_fence(man_behind: bool) -> f32 {
+    const HIGH: f32 = 1.25;
+    let mut w = ground();
+    w.add_body(Body::keyed(
+        2,
+        Shape::Box(V(2.0, HIGH * 0.5, 2.0)),
+        V(-2.0 + 0.04, HIGH * 0.5, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    w.add_body(Body::keyed(
+        3,
+        Shape::Box(V(0.02, 0.15, 2.0)),
+        V(0.02, HIGH + 0.15, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    let walker = soldier(&mut w, 10, RADIUS, V(-1.0, HIGH + OFFSET, 0.0));
+    let mut men = vec![Man {
+        grounded: true,
+        ..Man::new(walker, V::X)
+    }];
+    if man_behind {
+        let below = Man::standing(&mut w, 11, RADIUS, V(0.04 + RADIUS + OFFSET, 0.0, 0.0));
+        root(&mut w, &below);
+        men.push(below);
+    }
+    (0..180).fold(0.0f32, |rose, _| {
+        rose.max(march(&mut w, &mut men, 1).drops[0])
+    })
+}
+
+/// Where the walker runs into something static but the place to step onto is a head, he does
+/// not step: the fence is in his way, the head behind it is what a step would land on. (The
+/// walker above runs into the head itself, and a move that runs into a character never tries
+/// a step; this is the scene the landing's own test decides.) Control: with nobody behind the
+/// fence he tries its top, 54 mm up.
+#[test]
+fn a_walker_at_a_fence_does_not_step_onto_the_head_behind_it() {
+    let rose = walk_at_a_fence(true);
+    assert!(rose < 0.02, "rose {rose} m in a move");
+    let rose = walk_at_a_fence(false);
+    assert!(rose > 0.04, "rose {rose} m in a move");
 }
 
 /// Two men 0.82 m apart (Crusader's room between friends) make a saddle: a faller who comes
@@ -1019,4 +1132,438 @@ fn a_faller_between_two_heads_stays_above_them_or_lands() {
                 .unwrap_or_else(|why| panic!("{off} m off, {wish:?}: {why}"));
         }
     }
+}
+
+// ---- C2: a head beside a wall, a ledge or another head ----
+//
+// A head is a face too steep to stand on, so a faller slides off it: into the wall or the other
+// head beside it, which leads him back. No crease rule joins a character to anything, so each
+// pass meets the other surface at once. What the used-up passes leave is cast along the line the
+// two meet in, which falls away beside the head unless he is exactly where it is level.
+
+/// Makes `man` one who does not give way to a push.
+fn root(w: &mut World, man: &Man) {
+    let stands = CharacterSettings {
+        max_push: None,
+        ..settings()
+    };
+    w.add_character(man.id, stands).unwrap();
+}
+
+/// A wall whose upright face is the plane x = 0 and faces +X, a man of `radius` standing with
+/// his axis `from` it, and a faller dropped with his feet 2.6 m up at the offset to the wall,
+/// `along` it from the man, in Crusader's loop for ten seconds. He steers for `wish` from the
+/// start, or `when_held` only once something holds him.
+fn drop_beside_a_wall(
+    (radius, gives_way): (f32, bool),
+    from: f32,
+    along: f32,
+    (wish, when_held): (V, bool),
+) -> (Fall, Man) {
+    let mut w = ground();
+    wall(&mut w, 2, V::X, V::ZERO);
+    let faller = soldier(&mut w, 10, RADIUS, V(RADIUS + OFFSET, 2.6, along));
+    let below = Man::standing(&mut w, 11, radius, V(from, 0.0, 0.0));
+    if !gives_way {
+        root(&mut w, &below);
+    }
+    let faller = if when_held {
+        Man {
+            wish_when_held: Some(wish),
+            ..Man::new(faller, V::ZERO)
+        }
+    } else {
+        Man::new(faller, wish)
+    };
+    let mut men = [faller, below];
+    let fall = march(&mut w, &mut men, 600);
+    (fall, men[0])
+}
+
+/// Men on foot and riders, how far their axes stand from the wall or the ledge, and how far
+/// along it from them the faller comes down.
+const BESIDE: [(f32, [f32; 3]); 2] = [(RADIUS, [0.5, 0.6, 0.9]), (RIDER, [0.75, 0.9, 1.1])];
+const ALONG: [f32; 3] = [0.05, 0.1, 0.2];
+
+/// Falls beside a wall onto each man of `BESIDE`, who gives way or not, under each of
+/// `steers`: those not on the ground within `ticks`, described.
+fn held_beside_a_wall(steers: &[(&str, V, bool)], ticks: usize) -> Vec<String> {
+    let mut held = Vec::new();
+    for gives_way in [false, true] {
+        for (radius, froms) in BESIDE {
+            for from in froms {
+                for along in ALONG {
+                    for &(name, wish, when_held) in steers {
+                        let (fall, man) =
+                            drop_beside_a_wall((radius, gives_way), from, along, (wish, when_held));
+                        if let Err(why) = fall.lands_within(ticks, &man) {
+                            held.push(format!(
+                                "man of {radius} m {from} m from the wall, gives way \
+                                 {gives_way}, faller {along} m along it, {name}: {why}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    held
+}
+
+/// Steering at the man below from the start, a faller came down past his head within 105
+/// ticks while a head was ground to slide on. As a face too steep it sent him into the wall,
+/// where a cast straight down met the head's top: 15 of these 36 never landed and 9 more took
+/// 200 to 599 ticks. Now none takes more than 36.
+#[test]
+fn a_faller_between_a_wall_and_a_head_who_steers_at_the_man_lands() {
+    none(&held_beside_a_wall(
+        &[("steering at him", V::X, false)],
+        120,
+    ));
+}
+
+/// With no wish at all, or steering at the man only once he is held, a faller between a wall
+/// and a head stayed there for good while the head was ground (non-slip), and as a steep face
+/// too. The line wall and head meet in leads down beside the head.
+#[test]
+fn a_faller_between_a_wall_and_a_head_slides_down_beside_it() {
+    let steers = [
+        ("no wish", V::ZERO, false),
+        ("steering at him once held", V::X, true),
+    ];
+    none(&held_beside_a_wall(&steers, 60));
+}
+
+/// Control, and what still holds: exactly in the plane through the man's axis square to the
+/// wall, that line is level and nothing leans out of the plane. He is wedged between wall and
+/// head as in a level crease, until he steers along the wall.
+#[test]
+fn a_faller_wedged_square_between_a_wall_and_a_head_rests_until_he_steers_along_the_wall() {
+    for (radius, froms) in BESIDE {
+        for from in froms {
+            let (fall, _) = drop_beside_a_wall((radius, false), from, 0.0, (V::ZERO, false));
+            assert!(
+                fall.landed.is_none() && fall.feet.1 > 1.3,
+                "{radius} m, {from} m from the wall: {fall:?}"
+            );
+            for wish in [ACROSS, -ACROSS] {
+                let (fall, man) = drop_beside_a_wall((radius, false), from, 0.0, (wish, true));
+                fall.lands_within(120, &man).unwrap_or_else(|why| {
+                    panic!("{radius} m, {from} m from the wall, {wish:?}: {why}")
+                });
+            }
+        }
+    }
+}
+
+/// A ledge 3 m high whose face is the plane x = 0, a man of `radius` standing `from` it at its
+/// foot, and a walker who walks off it at `speed` m/s, `along` the face from the man. Returns
+/// the tick, counted from his first step, on which the walker was on the ground below.
+fn walk_off_a_ledge(
+    (radius, gives_way): (f32, bool),
+    from: f32,
+    along: f32,
+    speed: f32,
+) -> Result<usize, String> {
+    const HIGH: f32 = 3.0;
+    let mut w = ground();
+    w.add_body(Body::keyed(
+        2,
+        Shape::Box(V(2.0, HIGH * 0.5, 4.0)),
+        V(-2.0, HIGH * 0.5, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    let below = Man::standing(&mut w, 11, radius, V(from, 0.0, 0.0));
+    if !gives_way {
+        root(&mut w, &below);
+    }
+    let walker = soldier(&mut w, 10, RADIUS, V(-0.5, HIGH + OFFSET, along));
+    let mut men = [
+        Man {
+            grounded: true,
+            ..Man::new(walker, V::X * (speed / SPEED))
+        },
+        below,
+    ];
+    // `march` ends on the first grounded tick: to the edge tick by tick.
+    let mut walked = 0;
+    while men[0].grounded && walked < 300 {
+        march(&mut w, &mut men, 1);
+        walked += 1;
+    }
+    let fall = march(&mut w, &mut men, 600);
+    match fall.landed {
+        // Grounded within the ground prediction of 5 cm: the fall's last move may end above it.
+        Some(tick) if fall.feet.1 < 0.1 => Ok(walked + tick),
+        _ => Err(format!(
+            "{} with the feet {:.4} m up at ({:.3}, {:.3}), held for {} ticks in a row",
+            if men[0].grounded {
+                "grounded"
+            } else {
+                "not grounded"
+            },
+            fall.feet.1,
+            fall.feet.0,
+            fall.feet.2,
+            fall.held
+        )),
+    }
+}
+
+/// So too a man who walks off a ledge slowly, onto the head of another at its foot: the ledge's
+/// face is the wall. All of these landed while a head was ground; as a steep face it kept 22
+/// of the 72 from the ground.
+#[test]
+fn a_walker_off_a_ledge_onto_a_man_at_its_foot_lands() {
+    let mut held = Vec::new();
+    for gives_way in [false, true] {
+        for (radius, _) in BESIDE {
+            for from in [radius + OFFSET, 0.8, 1.0] {
+                for along in ALONG {
+                    for speed in [0.4, 1.0] {
+                        let man = (radius, gives_way);
+                        if let Err(why) = walk_off_a_ledge(man, from, along, speed) {
+                            held.push(format!(
+                                "man of {radius} m {from} m from the ledge, gives way \
+                                 {gives_way}, walker {along} m along it at {speed} m/s: {why}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    none(&held);
+}
+
+/// Two men who do not give way standing `apart` on the Z axis, and a faller dropped with his
+/// feet 2.6 m up `off` their line, in Crusader's loop for ten seconds.
+fn drop_between(apart: f32, off: f32, (wish, when_held): (V, bool)) -> (Fall, Man) {
+    let mut w = ground();
+    let faller = soldier(&mut w, 10, RADIUS, V(off, 2.6, 0.0));
+    let faller = if when_held {
+        Man {
+            wish_when_held: Some(wish),
+            ..Man::new(faller, V::ZERO)
+        }
+    } else {
+        Man::new(faller, wish)
+    };
+    let mut men = vec![faller];
+    for (key, z) in [(11, apart * 0.5), (12, -apart * 0.5)] {
+        let man = Man::standing(&mut w, key, RADIUS, V(0.0, 0.0, z));
+        root(&mut w, &man);
+        men.push(man);
+    }
+    let fall = march(&mut w, &mut men, 600);
+    (fall, men[0])
+}
+
+/// From Crusader's room between friends to where a man just falls through.
+const APART: [f32; 5] = [0.82, 0.95, 1.05, 1.15, 1.25];
+
+/// Falls between two men each of `APART`, each of `ALONG` off their line, under each of
+/// `steers`: those not on the ground within `ticks`, described.
+fn held_between_two_men(steers: &[(&str, V, bool)], ticks: usize) -> Vec<String> {
+    let mut held = Vec::new();
+    for apart in APART {
+        for off in ALONG {
+            for &(name, wish, when_held) in steers {
+                let (fall, man) = drop_between(apart, off, (wish, when_held));
+                if let Err(why) = fall.lands_within(ticks, &man) {
+                    held.push(format!(
+                        "men {apart} m apart, {off} m off their line, {name}: {why}"
+                    ));
+                }
+            }
+        }
+    }
+    held
+}
+
+/// Between two men who stand, steering at one of them from the start: he landed within 84
+/// ticks while heads were ground, and as steep faces they held 7 of these 15.
+#[test]
+fn a_faller_between_two_heads_who_steers_at_one_lands() {
+    none(&held_between_two_men(
+        &[("steering at one", ACROSS, false)],
+        90,
+    ));
+}
+
+/// With no wish, or steering only once held, he stayed between them for good while heads were
+/// ground. The line two heads meet in leads down beside both.
+#[test]
+fn a_faller_between_two_heads_off_their_line_slides_down() {
+    let steers = [
+        ("no wish", V::ZERO, false),
+        ("steering at one once held", ACROSS, true),
+        ("steering away once held", OUT, true),
+    ];
+    none(&held_between_two_men(&steers, 60));
+}
+
+/// Control, and what still holds: exactly on the line between the two that line is level. He
+/// rests on both heads until he steers off it.
+#[test]
+fn a_faller_exactly_between_two_heads_rests_until_he_steers_off_their_line() {
+    for apart in APART {
+        let (fall, _) = drop_between(apart, 0.0, (V::ZERO, false));
+        assert!(
+            fall.landed.is_none() && fall.feet.1 > 1.3,
+            "{apart} m apart: {fall:?}"
+        );
+        for wish in [OUT, IN] {
+            let (fall, man) = drop_between(apart, 0.0, (wish, true));
+            fall.lands_within(120, &man)
+                .unwrap_or_else(|why| panic!("{apart} m apart, {wish:?}: {why}"));
+        }
+    }
+}
+
+// ---- A step-up on a move's last pass ----
+
+const STEP_UP: Autostep = Autostep {
+    max_height: 0.45,
+    min_width: 0.2,
+};
+
+/// The first move of a walker who stands grounded at `at` and walks for `wish` at full speed,
+/// and the tick after it on which he stands on something 0.3 m high, within ten.
+fn step_from(w: &mut World, walker: BodyId, wish: V) -> (CharacterMoveResult, Option<usize>) {
+    let mut men = [Man {
+        grounded: true,
+        vel: wish * SPEED,
+        ..Man::new(walker, wish)
+    }];
+    let mut out = Vec::new();
+    let step = men[0].intend();
+    assert_eq!(step.autostep, Some(STEP_UP));
+    w.move_characters(&[step], &mut out).unwrap();
+    men[0].settle(&out[0]);
+    let on_the_step = (0..10).find(|_| {
+        march(w, &mut men, 1);
+        men[0].grounded && (feet(w, walker).1 - (0.3 + OFFSET)).abs() < 1e-4
+    });
+    (out[0], on_the_step)
+}
+
+/// A step-up lifts the character and leaves the lift as a descent for the next pass, which
+/// sets him down on the step. When the step-up is a move's last pass nothing sets him down: he
+/// keeps the lift and walks on over the step (how a man in a press, his passes used up on his
+/// neighbours, gets onto a step at all). The cast of what used-up passes leave of a descent
+/// once took the lift for one and put him back down on the step's rounded edge, where he hung or
+/// slid back: it casts no more descent than the move asks for.
+///
+/// Crusader's four passes: a man walks along a wall into the corner it makes with a buttress
+/// turned 20° out of it, where a step 0.3 m high begins 5 mm ahead. Ground, wall, buttress and
+/// riser each use up a pass. He kept 0.272 m of lift and stood on the step 3 ticks later; put
+/// back down he kept 0.152 m and was back on the ground.
+#[test]
+fn a_step_up_on_the_last_pass_of_a_move_keeps_its_lift() {
+    let reach = RADIUS + OFFSET;
+    let turn = 20f32.to_radians();
+    let buttress = V(-libm::sinf(turn), 0.0, libm::cosf(turn));
+    let mut w = ground();
+    wall(&mut w, 3, V::Z, V(0.0, 0.0, -reach));
+    wall(&mut w, 4, buttress, buttress * -reach);
+    w.add_body(Body::keyed(
+        2,
+        Shape::Box(V(1.0, 0.15, 3.0)),
+        V(reach + 0.005 + 1.0, 0.15, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    let walker = soldier(&mut w, 10, RADIUS, V(0.0, OFFSET, 0.0));
+    let (moved, on_the_step) = step_from(&mut w, walker, V(1.0, 0.0, -0.3).unit());
+    assert!(
+        moved.contacts == 4 && moved.translation.1 > 0.26,
+        "the move of the step-up: {moved:?}"
+    );
+    assert!(on_the_step.is_some(), "feet at {:?}", feet(&w, walker));
+}
+
+/// The same with two passes a move and nothing but a riser in the way: the ground uses up the
+/// first pass, the riser the second. He kept 0.277 m of lift and stood on the step 3 ticks
+/// later; put back down he kept 0.174 m and hung on the edge for 38 ticks.
+#[test]
+fn a_step_up_on_the_last_of_two_passes_keeps_its_lift() {
+    let mut w = ground();
+    w.add_body(Body::keyed(
+        2,
+        Shape::Box(V(1.0, 0.15, 2.0)),
+        V(1.0, 0.15, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    let walker = soldier(&mut w, 10, RADIUS, V(-(RADIUS + OFFSET), OFFSET, 0.0));
+    let two_passes = CharacterSettings {
+        max_slides: 2,
+        ..settings()
+    };
+    w.add_character(walker, two_passes).unwrap();
+    let (moved, on_the_step) = step_from(&mut w, walker, V::X);
+    assert!(
+        moved.contacts == 2 && moved.translation.1 > 0.26,
+        "the move of the step-up: {moved:?}"
+    );
+    assert!(on_the_step.is_some(), "feet at {:?}", feet(&w, walker));
+}
+
+/// Six ranks of six men, `room` apart with every other rank `stagger` aside, walk at 3.2 m/s
+/// against a step `high`, moved as Crusader moves them, for fifteen seconds. Returns how many
+/// of them ever stood grounded on the step.
+fn climbers(high: f32, room: f32, stagger: f32) -> usize {
+    let mut w = ground();
+    let step = w
+        .add_body(Body::keyed(
+            2,
+            Shape::Box(V(10.0, high * 0.5, 20.0)),
+            V(10.0, high * 0.5, 0.0),
+            0.0,
+        ))
+        .unwrap();
+    let mut men = Vec::new();
+    for rank in 0..6 {
+        for file in 0..6 {
+            let at = V(
+                -1.0 - room * rank as f32,
+                0.0,
+                room * (file as f32 - 2.5) + stagger * (rank % 2) as f32,
+            );
+            let mut man = Man::standing(&mut w, 100 + rank * 6 + file, RADIUS, at);
+            man.wish = V::X * 0.8;
+            men.push(man);
+        }
+    }
+    let mut climbed = vec![false; men.len()];
+    let (mut moves, mut out) = (Vec::new(), Vec::new());
+    for _ in 0..900 {
+        moves.clear();
+        moves.extend(men.iter_mut().map(Man::intend));
+        w.move_characters_parallel(&moves, &mut out).unwrap();
+        for ((man, result), climbed) in men.iter_mut().zip(&out).zip(&mut climbed) {
+            man.settle(result);
+            *climbed |= result.grounded && result.support == Some(step);
+        }
+    }
+    climbed.iter().filter(|climbed| **climbed).count()
+}
+
+/// A crowd gets onto a low step by such step-ups: one man alone, his passes not used up, is set
+/// down on the step's rounded edge and slides back (an older gap). Of 288 men in eight crowds
+/// 116 got onto steps of 0.3 and 0.4 m before any of this; 49 while the lift was taken back;
+/// 107 now, and 114 with nothing cast for used-up passes at all: the rest are men who no longer
+/// hang in the air between their neighbours over the step's edge, and fall. The count moves
+/// with any change to a crowd's motion, so the bound is far from all of these.
+#[test]
+fn a_crowd_gets_onto_a_low_step() {
+    let mut climbed = 0;
+    for high in [0.3, 0.4] {
+        for (room, stagger) in [(0.82, 0.0), (0.82, 0.41), (0.7, 0.0), (1.0, 0.3)] {
+            climbed += climbers(high, room, stagger);
+        }
+    }
+    assert!(climbed > 75, "{climbed} of 288 men got onto the step");
 }

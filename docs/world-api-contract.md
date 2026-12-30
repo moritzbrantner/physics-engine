@@ -301,10 +301,18 @@ direction) faces up at all, a step's rounded edge beside the character included;
 by `grounded` and tested (one overlap query) only off walkable support. This depends on geometry alone, so a world rebuilt from game state
 behaves the same. On a walkable slope a move never slips downhill unless its horizontal intent
 leads downhill, as Rapier's non-slip slopes: a slide that would point down the slope keeps only
-its part along the slope's contour. Only static bodies are such ground: another character's
-rounded top is none, however level the contact, so a character that comes down on one slides off
-it as off a wall and nobody rests on a head (exactly over its middle, where nothing leans, it
-stays until it steers). The slide judges a contact with the capsule
+its part along the slope's contour. Another character is no such ground (#309): its
+rounded top, however level the contact, is a face too steep to stand on, so a character that
+comes down on a head slides off it, and where a wall or a second head beside it leads the slide
+back, down along the line the two meet in (below). Three rests on heads remain, each exactly
+balanced and none of them grounded: over the middle of one head, where nothing leans, until the
+character steers; in the plane through a head's axis square to a wall beside it, until it steers
+along the wall; on the line between two heads, until it steers off that line (steering at one of
+the two it may stay). A walker exactly head-on at a wider character's top beside a ledge likewise
+stays on the ledge, grounded, until it steers aside (`tests/character_hold.rs`). A kinematic or
+dynamic body that is no character is still ground to the slide, though the grounded test admits
+only static bodies: a character that comes down on its level top rests there and is not grounded
+(open). The slide judges a contact with the capsule
 inflated by `offset`, the grounded test with the bare capsule, which meets a box's top edge a
 little lower and so leaning more: where the level part of the bare contact's normal is between
 the limit's sine and `1 + offset / radius` times it (1.9 mm of a 0.32 m capsule's place beyond
@@ -393,8 +401,15 @@ into each other when the next cast, which leans off the wall just met, would mee
 again; between walls more than a right angle apart it does however small the motion's share into
 them, so a fall or a jump pressed into a pocket of two upright faces follows their crease whole,
 whatever its speed. Where the passes are used up on surfaces that share no such crease (a wall
-and another character, the walls round a nook), what is left of a descent is cast once more,
-straight down: only a surface that faces up holds a fall (`tests/character_hold.rs`). Motion stops `offset` short of whichever touched surface it
+and another character, two characters, the walls round a nook), what they leave of a descent is
+cast once more: along the line the last two surfaces too steep to stand on meet in (another
+character is such a surface), which is straight down between upright ones and down beside a head
+that lies against a wall; straight down where they meet in no line or the line would lead up. A
+level line carries no descent, so a level crease holds a fall as before, and only the motion's
+share along it is cast. The cast never descends by more than the move asks for: a step-up (below)
+leaves its lift as a descent for the next pass, and one taken on the last pass keeps it. Being
+used up between surfaces takes two passes, so with `max_slides` 1 nothing is cast and a move ends
+at the first surface it meets (`tests/character_hold.rs`). Motion stops `offset` short of whichever touched surface it
 reaches first along its normal, not only the first one touched. `CharacterMove::autostep:
 Option<Autostep>` is chosen per move, as a consumer chooses Rapier's controller for each call
 (ARPG: a walk, when the previous result had `ground_contact` and the player does not take off;
