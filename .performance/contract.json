@@ -4763,6 +4763,145 @@
           "notes": "Exact sleeper discovery follows the touched bounds in this sparse scene. Graph construction and traversal buffer allocation are outside this metric."
         }
       ]
+    },
+    {
+      "id": "liquid-step",
+      "description": "One warm fluid::Liquid::step (1/60 s, one substep) of pairs of droplets in free fall beside a town of unit boxes, with `resting` droplets at rest on the ground.",
+      "publicContract": "physics_engine::fluid::Liquid::step",
+      "dimensions": {
+        "statics": {
+          "description": "static bodies in the world (doubling sizes)"
+        },
+        "moving": {
+          "description": "droplets in motion"
+        },
+        "resting": {
+          "description": "droplets at rest"
+        }
+      },
+      "scalePoints": [
+        {
+          "statics": 512,
+          "moving": 32,
+          "resting": 64
+        },
+        {
+          "statics": 1024,
+          "moving": 32,
+          "resting": 64
+        },
+        {
+          "statics": 2048,
+          "moving": 32,
+          "resting": 64
+        },
+        {
+          "statics": 4096,
+          "moving": 32,
+          "resting": 64
+        },
+        {
+          "statics": 8192,
+          "moving": 32,
+          "resting": 64
+        },
+        {
+          "statics": 16384,
+          "moving": 32,
+          "resting": 64
+        },
+        {
+          "statics": 4096,
+          "moving": 8,
+          "resting": 64
+        },
+        {
+          "statics": 4096,
+          "moving": 16,
+          "resting": 64
+        },
+        {
+          "statics": 4096,
+          "moving": 64,
+          "resting": 64
+        },
+        {
+          "statics": 4096,
+          "moving": 128,
+          "resting": 64
+        },
+        {
+          "statics": 4096,
+          "moving": 256,
+          "resting": 64
+        },
+        {
+          "statics": 4096,
+          "moving": 32,
+          "resting": 128
+        },
+        {
+          "statics": 4096,
+          "moving": 32,
+          "resting": 256
+        },
+        {
+          "statics": 4096,
+          "moving": 32,
+          "resting": 512
+        }
+      ],
+      "metrics": [
+        {
+          "name": "rays",
+          "unit": "rays",
+          "signal": "operation-count",
+          "notes": "Counter::FluidRays: a new operation. One ray along a flying droplet's way per substep, one more down to the surface it lies on; a resting droplet casts none. What a ray costs is ray-first's contract. The step also passes over the world's bodies once to find those that move, which is not counted here.",
+          "growth": [
+            {
+              "dimension": "statics",
+              "bound": "constant"
+            },
+            {
+              "dimension": "moving",
+              "bound": "linear"
+            },
+            {
+              "dimension": "resting",
+              "bound": "constant"
+            }
+          ]
+        },
+        {
+          "name": "neighbours",
+          "unit": "droplets",
+          "signal": "operation-count",
+          "notes": "Counter::FluidNeighbours: droplets within reach of a moving one, found through a grid.",
+          "growth": [
+            {
+              "dimension": "statics",
+              "bound": "constant"
+            },
+            {
+              "dimension": "moving",
+              "bound": "linear"
+            },
+            {
+              "dimension": "resting",
+              "bound": "constant"
+            }
+          ]
+        },
+        {
+          "name": "allocations",
+          "unit": "allocations",
+          "signal": "allocation-count",
+          "budget": {
+            "max": 0
+          },
+          "notes": "A warm step reuses its room."
+        }
+      ]
     }
   ]
 }

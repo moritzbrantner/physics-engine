@@ -394,6 +394,20 @@ impl Candidates {
 }
 
 impl World {
+    /// Bounds of the bodies `filter` admits that may be moving: external ones and dynamic ones
+    /// that are awake.
+    pub(crate) fn mover_bounds(&self, filter: QueryFilter) -> impl Iterator<Item = (V, V)> {
+        self.bodies
+            .iter()
+            .filter(move |b| {
+                b.id != BodyId::NONE
+                    && !b.is_static()
+                    && (b.external || !b.sleeping)
+                    && filter.admits(b)
+            })
+            .map(contact::bounds)
+    }
+
     /// All current overlaps, including exact touching, in stable BodyId order.
     /// Reuses caller output capacity, clearing its previous contents on success or error.
     /// This does not step, wake bodies, consume input, or alter solver/contact history.

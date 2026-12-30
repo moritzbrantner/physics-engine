@@ -102,8 +102,8 @@ scenarios side by side with Rapier.
 
 Owner-approved 2026-10-22–23 (#384). A boundary for future work, not an implementation plan:
 each capability below starts only with a concrete consumer scenario, the exact API gap, Rapier
-behaviour and the D4 gates. Game rules stay in the games; no new projectile, fluid or filter
-subsystem.
+behaviour and the D4 gates. Game rules stay in the games; no new projectile or filter
+subsystem. (Fluids were on this list until D9.)
 
 | Q | Engine owns | Game owns |
 | --- | --- | --- |
@@ -138,6 +138,25 @@ The general solver is unchanged. The gameplay-debris tier may opt into a simpler
 Rapier does; see [contact generation](world-api-contract.md#contact-generation). It is benchmarked
 separately by the `rubble-wake` oracle scenario (C26) and verified by its own tests; no other
 scenario or test changes behaviour.
+
+## D9 — Fluids beside the world
+
+Owner request 2026-12-30: liquids and steam that behave as such, for the shooter's acid first. This
+replaces D7's "no fluid subsystem"; a body floating in still water stays a `Medium` (Q34).
+
+`fluid::Liquid` and `fluid::Gas` ([fluids](fluids.md)) are particles that step beside a `World` and only
+read it, through the same queries games use. So worlds, steps, checkpoints and transactions are as
+before, and a game without fluids pays nothing. Fluids report what they touch; damage, pushes and
+sound stay in the games.
+
+- **Particles and films, not a grid.** Games spray litres over scenes of tens of metres. Droplets cost by
+  what moves, need no domain, and lie on any surface the world has. In the air they are position-based
+  fluids; on a surface a shallow-water film, because centimetre particles cannot stand 8 mm deep.
+- **No Rapier oracle.** Rapier has no fluids, so D4's scenarios and speed gate do not apply. The tests
+  (`tests/fluids.rs`) judge against conservation, statics and closed forms: a level basin, a jet's
+  parabola, a film's speed down a slope, a thermal's height over time. Cost is held by the
+  `liquid-step` work contract.
+- **Bodies are not pushed.** Until a game needs it, `impacts` is enough to apply an impulse.
 
 ## Standing rules
 
