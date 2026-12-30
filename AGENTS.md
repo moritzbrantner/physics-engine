@@ -27,7 +27,7 @@ Fast-moving bodies must be tested across the requested interval. Do not replace 
 
 | Path | Role |
 | --- | --- |
-| `src/` | The `physics-engine` crate: `approximate::World`, queries, opt-in checkpoints |
+| `src/` | The `physics-engine` crate: `approximate::World`, queries, opt-in checkpoints; `fluid` steps liquids and gases beside a world ([fluids](docs/fluids.md)) |
 | `demo-wasm/` | Narrow WASM adapter for the Pages sandbox; owns no physics rules |
 | `site/` | Pages UI over `demo-wasm`; never reconstructs collision truth in JavaScript |
 | `oracle/` | Rapier oracle: every parity scenario on Rapier (`rapier3d =0.36.1`) and Physics Engine |

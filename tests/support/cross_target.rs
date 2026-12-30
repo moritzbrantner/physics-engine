@@ -7,7 +7,8 @@
 //! - a kinematic turntable driven by poses: `Quaternion::rotation_to`'s `atan2`;
 //! - a character walking up a ramp and across the floor: the `max_slope` cosine;
 //! - boxes sliding to rest with friction in a world without joints (the convergence solver):
-//!   the friction disk's `hypot`.
+//!   the friction disk's `hypot`;
+//! - a hot jet against a wall and the steam that rises off it: the fluids' roots and noise.
 //!
 //! The setup itself uses no transcendental functions (rotations are literals), so any hash
 //! difference between targets comes from the engine.
@@ -17,13 +18,14 @@ use physics_engine::approximate::{
     Body, CharacterMove, CharacterSettings, Config, Motor, Quaternion, RevoluteJoint, Shape,
     Vector as V, World,
 };
+use physics_engine::fluid::{Gas, GasConfig, Liquid, LiquidConfig, Nozzle, Substance};
 
 pub const TICKS: u32 = 240;
 const DT: f64 = 1.0 / 60.0;
 
 /// The hash after [`TICKS`] steps, the same natively (debug and release) and on wasm32. With
 /// std's `atan2`, `cos` and `hypot` (glibc 2.41+) the native hash was 0x3dc0c94c76b431fc.
-pub const PINNED: u64 = 0x4a18_b4b1_ae4e_9f7c;
+pub const PINNED: u64 = 0xe951_a892_62dd_3632;
 
 /// FNV-1a over the bits of every value fed to it.
 struct Hash(u64);
@@ -207,5 +209,57 @@ pub fn run() -> u64 {
     }
     hash.world(&robot);
     hash.world(&plain);
+    fluids(&mut hash);
     hash.0
+}
+
+/// A jet of nearly boiling water against a wall over a ramp, heated where it lands.
+fn fluids(hash: &mut Hash) {
+    let mut yard = World::new(Config::default()).unwrap();
+    yard.add_body(Body::keyed(1, Shape::HalfSpace, V::ZERO, 0.0))
+        .unwrap();
+    yard.add_body(Body::keyed(
+        2,
+        Shape::Box(V(0.1, 1.0, 1.0)),
+        V(1.5, 1.0, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    let mut ramp = Body::keyed(3, Shape::Box(V(1.0, 0.1, 1.0)), V(0.6, 0.1, 0.0), 0.0);
+    ramp.orientation = RAMP;
+    yard.add_body(ramp).unwrap();
+    let mut water = Liquid::new(&yard, LiquidConfig::default(), &[Substance::default()]).unwrap();
+    let mut steam = Gas::new(&yard, GasConfig::default()).unwrap();
+    let nozzle = Nozzle {
+        position: V(-1.0, 1.0, 0.0),
+        velocity: V(6.0, 1.0, 0.5),
+        radius: 0.03,
+        spread: 0.1,
+        rate: 120.0,
+        substance: 0,
+        temperature: Some(370.0),
+        tag: 0,
+    };
+    for tick in 0..TICKS {
+        if tick < 60 {
+            water.pour(&nozzle, DT).unwrap();
+        }
+        if tick < 100 {
+            water.heat(V(0.8, 0.3, 0.0), 0.6, 60.0);
+        }
+        water.step(&yard, DT).unwrap();
+        steam.add_vapour(water.vapour()).unwrap();
+        steam.step(&yard, DT).unwrap();
+    }
+    assert!(!water.droplets().is_empty() && !steam.parcels().is_empty());
+    for d in water.droplets() {
+        hash.v(d.position);
+        hash.v(d.velocity);
+        hash.f(d.temperature);
+    }
+    for p in steam.parcels() {
+        hash.v(p.position);
+        hash.f(p.radius);
+        hash.f(p.extinction);
+    }
 }

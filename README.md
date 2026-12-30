@@ -36,6 +36,7 @@ tracked in its own repository rather than inferred from this policy.
   and WASM performance/correctness gates remain in CI.
 
 Consumer API, units and query conventions: [world API contract](docs/world-api-contract.md).
+Liquids and steam beside a world: [fluids](docs/fluids.md).
 Precision rules: [numerics](docs/numerics.md).
 
 ## Example
