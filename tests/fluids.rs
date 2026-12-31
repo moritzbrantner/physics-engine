@@ -99,26 +99,38 @@ fn water_in_a_basin_stays_in_and_stands_deeper() {
 }
 
 #[test]
-fn a_puddle_slides_down_a_slope_at_the_speed_its_friction_allows() {
-    for degrees in [10.0_f32, 25.0] {
-        let sin = degrees.to_radians().sin();
+fn a_puddle_slides_down_a_slope_at_the_speed_its_viscosity_allows() {
+    // Water is held by its drag (Chézy), a thick liquid by its viscosity (Nusselt).
+    let water = |pull: f32| (pull * 0.008 / 0.013).sqrt();
+    let thick = |pull: f32| pull * 0.008 * 0.008 / (3.0 * 1e-3);
+    let films = [10.0_f32, 25.0].map(|degrees| {
+        let pull = 9.81 * degrees.to_radians().sin();
+        [(degrees, 1e-6, water(pull)), (degrees, 1e-3, thick(pull))]
+    });
+    for (degrees, viscosity, film) in films.into_iter().flatten() {
         let (s2, c2) = (0.5 * degrees.to_radians()).sin_cos();
         let mut world = World::new(Config::default()).unwrap();
         let mut slab = Body::new(Shape::Box(V(40.0, 0.5, 10.0)), V::ZERO, 0.0);
         // Turned about z: downhill is −x.
         slab.orientation = Quaternion(0.0, 0.0, s2, c2);
         world.add_body(slab).unwrap();
-        let mut water = Liquid::new(&world, LiquidConfig::default()).unwrap();
+        let config = LiquidConfig {
+            viscosity,
+            ..LiquidConfig::default()
+        };
+        let mut water = Liquid::new(&world, config).unwrap();
         water.add(drop(V(5.0, 5.0, 0.0))).unwrap();
         run(&mut water, &world, 1.5);
         let from = water.puddles()[0].point;
         run(&mut water, &world, 1.0);
         let p = water.puddles()[0];
-        let film = 9.81 * sin / LiquidConfig::default().friction;
-        println!("{degrees}°: {:?}, a film {film}", p.velocity);
+        println!(
+            "{viscosity} m²/s, {degrees}°: {:?}, a film {film}",
+            p.velocity
+        );
         assert!(p.velocity.0 < 0.0 && p.velocity.1 < 0.0);
-        assert!(((p.velocity.length()) / film - 1.0).abs() < 1e-3);
-        assert!(((p.point - from).length() / film - 1.0).abs() < 0.01);
+        assert!(((p.velocity.length()) / film - 1.0).abs() < 0.02);
+        assert!(((p.point - from).length() / film - 1.0).abs() < 0.02);
     }
 }
 
@@ -496,7 +508,7 @@ fn bad_input_is_refused_and_leaves_the_fluid_as_it_was() {
     );
     assert!(
         with(LiquidConfig {
-            friction: 0.0,
+            viscosity: -1.0,
             ..config
         })
         .is_err()

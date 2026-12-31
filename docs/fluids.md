@@ -13,7 +13,7 @@ use physics_engine::fluid::{Gas, GasConfig, Liquid, LiquidConfig, Nozzle, Parcel
 let mut world = World::new(Config::default())?;
 world.add_body(Body::new(Shape::HalfSpace, V::ZERO, 0.0))?;
 
-let mut acid = Liquid::new(&world, LiquidConfig { friction: 10.0, lasts: 11.0, ..Default::default() })?;
+let mut acid = Liquid::new(&world, LiquidConfig { viscosity: 3e-4, lasts: 11.0, ..Default::default() })?;
 let mut steam = Gas::new(&world, GasConfig::default())?;
 
 for _ in 0..60 {
@@ -53,8 +53,11 @@ The model is as simple as spilt liquid allows: no droplet knows another.
 - **A puddle** is a disc on one surface, `film` deep (8 mm) and up to `widest` (0.4 m) in radius. What lands
   within that distance of its middle joins it. What lands on a full one lies down beside it, past the full
   ones, down a step, or over the edge, so a pool is several puddles and spreads as more is poured.
-- **On a slope** or a wall a puddle slides at `g · sin(a) / friction`. Where the slope ends, at another
-  surface or an edge, it stops and empties there, a sixteenth of a full puddle a step.
+- **On a slope** or a wall a puddle slides, as fast as `viscosity` (m²/s) lets a film this deep: water 2.4 m/s down
+  a wall, olive oil 1.4 m/s, honey 3 cm/s (`Liquid::slides`). Where the slope ends, at another surface or an
+  edge, it stops and empties there, water a sixteenth of a full puddle a step.
+- **Viscosity** also slows how fast a puddle takes its width and empties: half as fast as water at 1e-3 m²/s. The
+  thicker the liquid, the longer it stands as a mound.
 - **At rest** it costs nothing until static geometry changes. On a body that moves it rides along.
 - Liquid is gone after `lasts` seconds. Liquid of different `tag`s does not mix.
 
