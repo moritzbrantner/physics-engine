@@ -304,11 +304,19 @@ leads downhill, as Rapier's non-slip slopes: a slide that would point down the s
 its part along the slope's contour. Another character is no such ground (#309): its
 rounded top, however level the contact, is a face too steep to stand on, so a character that
 comes down on a head slides off it, and where a wall or a second head beside it leads the slide
-back, down along the line the two meet in (below). Three rests on heads remain, each exactly
-balanced and none of them grounded: over the middle of one head, where nothing leans, until the
+back, down along the line the two meet in (below). Rests on heads remain, none of them
+grounded. Three are exactly balanced: over the middle of one head, where nothing leans, until the
 character steers; in the plane through a head's axis square to a wall beside it, until it steers
 along the wall; on the line between two heads, until it steers off that line (steering at one of
-the two it may stay). A walker exactly head-on at a wider character's top beside a ledge likewise
+the two it may stay). One is stable: a cup of three or more surfaces none of which holds a
+character up, with no line of two that leads down out of it. Measured are the heads of two
+characters 0.82 m apart with a wall 0.5 m before their axes, and three or four heads of a block
+0.82 m apart: a character that comes down within 0.4 m of the cup's middle along the wall
+(0.2 m in a block) settles into it and stays, whatever it steers for, while the characters below
+do not give way (`max_push` `None`). Where they give way it pushes them apart and comes down:
+beside the wall 95 of 102 such falls were on the ground within 53 ticks, as all 84 in the blocks
+were within 34; the other 7 stayed up, exactly in the cup's middle, where the character pushes
+neither neighbour, or lower between two who had given way a little (open). A walker exactly head-on at a wider character's top beside a ledge likewise
 stays on the ledge, grounded, until it steers aside (`tests/character_hold.rs`). A kinematic or
 dynamic body that is no character is still ground to the slide, though the grounded test admits
 only static bodies: a character that comes down on its level top rests there and is not grounded

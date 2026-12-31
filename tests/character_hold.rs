@@ -21,8 +21,9 @@
 //!
 //! What a repair of these must not do is pinned in the last sections: hold him between a head
 //! and a wall, a ledge or a second head, where he came down while heads were ground (the rests
-//! that remain there, each exactly balanced, are the controls), take back a step-up, or keep a
-//! crowd from stepping past its neighbours onto ground that rises.
+//! that remain there are the controls: three exactly balanced, and a cup of two heads and a
+//! wall, which is stable while the men below stand), take back a step-up, or keep a crowd from
+//! stepping past its neighbours onto ground that rises.
 use physics_engine::{
     BodyId,
     approximate::{
@@ -1419,6 +1420,67 @@ fn a_faller_exactly_between_two_heads_rests_until_he_steers_off_their_line() {
             let (fall, man) = drop_between(apart, 0.0, (wish, true));
             fall.lands_within(120, &man)
                 .unwrap_or_else(|why| panic!("{apart} m apart, {wish:?}: {why}"));
+        }
+    }
+}
+
+// ---- C3: a cup of three surfaces ----
+
+/// A wall whose upright face is the plane x = 0, a rank of two men standing 0.82 m apart
+/// (Crusader's room between friends) with their axes 0.5 m from it, and a faller dropped with
+/// his feet 2.6 m up at the offset to the wall, `along` it from the middle between the two, in
+/// Crusader's loop for ten seconds. He steers for `wish` once something holds him.
+fn drop_into_a_cup(gives_way: bool, along: f32, wish: V) -> (Fall, Man) {
+    let mut w = ground();
+    wall(&mut w, 2, V::X, V::ZERO);
+    let faller = soldier(&mut w, 10, RADIUS, V(RADIUS + OFFSET, 2.6, along));
+    let mut men = vec![Man {
+        wish_when_held: Some(wish),
+        ..Man::new(faller, V::ZERO)
+    }];
+    for (key, z) in [(11, 0.41), (12, -0.41)] {
+        let man = Man::standing(&mut w, key, RADIUS, V(0.5, 0.0, z));
+        if !gives_way {
+            root(&mut w, &man);
+        }
+        men.push(man);
+    }
+    let fall = march(&mut w, &mut men, 600);
+    (fall, men[0])
+}
+
+/// What still holds, and is no balance: the two heads and the wall make a cup, three surfaces
+/// none of which he can stand on, with no line of two that leads down out of it. While the men
+/// stand (they do not give way to a push) a faller who comes down within 0.4 m of its middle
+/// settles into it, 1.62 m up and not grounded, and no steering takes him out again: each way
+/// out leads up over a head, which is no ground to walk on. (While heads were ground he stayed
+/// where he came down too, unless he steered at the men from within 0.3 m of the middle: then he
+/// walked over their heads and was on the ground beyond them after 73 to 90 ticks.) A cup of three or four heads in a block of
+/// men holds him the same way.
+///
+/// Men who give way, as every soldier of Crusader's does, are pushed apart by a faller who
+/// comes down off the middle, and he lands. Of 102 such falls (17 places up to 0.4 m off the
+/// middle, six ways to steer) 95 were on the ground within 53 ticks and 7
+/// stayed up: 3 exactly in the middle, where he pushes neither man, and 4 where the men had
+/// given way a little and held him lower. While heads were ground 79 of them stayed up.
+#[test]
+fn a_faller_in_a_cup_of_two_heads_and_a_wall_stays_until_the_men_give_way() {
+    let middle = V(RADIUS + OFFSET, 1.6242, 0.0);
+    for along in [0.0, 0.1, -0.2, 0.4] {
+        for wish in [V::ZERO, OUT, ACROSS, -ACROSS] {
+            let (fall, _) = drop_into_a_cup(false, along, wish);
+            assert!(
+                fall.landed.is_none() && (fall.feet - middle).length() < 1e-3,
+                "men who stand, {along} m along the wall, {wish:?}: {fall:?}"
+            );
+        }
+    }
+    for along in [0.05, 0.1, 0.2] {
+        for wish in [V::ZERO, OUT, ACROSS, -ACROSS] {
+            let (fall, man) = drop_into_a_cup(true, along, wish);
+            fall.lands_within(60, &man).unwrap_or_else(|why| {
+                panic!("men who give way, {along} m along the wall, {wish:?}: {why}")
+            });
         }
     }
 }
