@@ -333,6 +333,11 @@ impl Liquid {
         self.droplets.retain_mut(keep);
     }
 
+    /// Keeps the puddles `keep` says: oil that burnt away is gone.
+    pub fn retain_puddles(&mut self, keep: impl FnMut(&Puddle) -> bool) {
+        self.puddles.retain(keep);
+    }
+
     pub fn clear(&mut self) {
         self.droplets.clear();
         self.puddles.clear();

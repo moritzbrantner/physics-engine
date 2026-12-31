@@ -59,7 +59,8 @@ The model is as simple as spilt liquid allows: no droplet knows another.
 - **Viscosity** also slows how fast a puddle takes its width and empties: half as fast as water at 1e-3 m²/s. The
   thicker the liquid, the longer it stands as a mound.
 - **At rest** it costs nothing until static geometry changes. On a body that moves it rides along.
-- Liquid is gone after `lasts` seconds. Liquid of different `tag`s does not mix.
+- Liquid is gone after `lasts` seconds, or when the game takes a puddle away (`Liquid::retain_puddles`: oil that
+  burnt). Liquid of different `tag`s does not mix.
 
 With `puddles: 0` droplets vanish where they land: a jet that is only drawn.
 

@@ -279,6 +279,11 @@ fn liquid_goes_after_its_time_keeps_its_mark_and_may_leave_no_puddle() {
     run(&mut water, &world, 1.0);
     let tags: Vec<_> = water.puddles().iter().map(|p| p.tag).collect();
     assert_eq!(tags, [1, 2], "one of each, side by side");
+    let mut burnt = water.clone();
+    burnt.retain_puddles(|p| p.tag != 2);
+    assert_eq!(burnt.puddles().len(), 1);
+    run(&mut burnt, &world, 0.1);
+    assert_eq!(burnt.puddles()[0].tag, 1, "what was taken away stays away");
     run(&mut water, &world, 0.9);
     assert_eq!(water.puddles().len(), 2);
     run(&mut water, &world, 0.2);
