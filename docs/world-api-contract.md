@@ -301,7 +301,51 @@ direction) faces up at all, a step's rounded edge beside the character included;
 by `grounded` and tested (one overlap query) only off walkable support. This depends on geometry alone, so a world rebuilt from game state
 behaves the same. On a walkable slope a move never slips downhill unless its horizontal intent
 leads downhill, as Rapier's non-slip slopes: a slide that would point down the slope keeps only
-its part along the slope's contour. A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
+its part along the slope's contour. Another character is no such ground (#309): its
+rounded top, however level the contact, is a face too steep to stand on, so a character that
+comes down on a head slides off it, and where a wall or a second head beside it leads the slide
+back, down along the line the two meet in (below). Rests on heads remain, none of them
+grounded. Three are exactly balanced: over the middle of one head, where nothing leans, until the
+character steers (where that head's character stands against a wall, not by steering into the
+wall or along it with the wall on the right: a character that meets another head-on sidesteps to
+its right, here into the wall); in the plane through a head's axis square to a wall beside it, until it steers
+along the wall; on the line between two heads, until it steers off that line (steering at one of
+the two it may stay). One is stable: a cup of three or more surfaces none of which holds a
+character up, with no line of two that leads down out of it. Three cups are measured. The heads
+of two characters 0.82 m apart with a wall 0.5 m before their axes, and three or four heads of a
+block 0.82 m apart: a character that comes down within 0.4 m of the cup's middle along the wall
+(0.2 m in a block) settles into it and stays, whatever it steers for, while the characters below
+do not give way (`max_push` `None`). Where they give way and have room to, it pushes them apart
+and comes down: beside the wall 95 of 102 such falls were on the ground within 53 ticks, as all
+84 in the blocks were within 34; the other 7 stayed up, exactly in the cup's middle, where the
+character pushes neither neighbour, or lower between two who had given way a little (open). And
+the corner of two walls with one head: a character that comes down in the corner beside one
+other on the corner's diagonal (on foot 0.2 to 0.6 m from its axis, a rider of 0.62 m 0.43 to
+0.8 m) stays, whatever it steers for, while that character does not give way; beside one wall
+alone the same fall is on the ground within 45 ticks. Here a character that gives way does not
+free it by itself: only the level share of a move toward another character pushes it, and the
+descent down the corner has none. Without steering, or steering into the corner, the character
+stays for good and the one below is not moved; steering at that one or along a wall it pushes it
+away by no more than it steers with, and comes down when the other is clear of it: after 51 to
+890 ticks where a held character steers 0.83 mm a tick, up to 905 where a rider presses into
+the corner meanwhile; one on foot that walks into the corner ends under it, which then is
+balanced over its head against the walls, as above (open: whether a descent is to push a
+character that gives way is undecided). A walker exactly head-on at a wider character's top beside a ledge likewise
+stays on the ledge, grounded, until it steers aside; where that character stands 0.3 m farther
+from the ledge, its top 0.05 or 0.15 m over it, the walker leaves the ledge and rests between
+its edge and the head, not grounded, until it steers aside (`tests/character_hold.rs`). A kinematic or
+dynamic body that is no character is still ground to the slide, though the grounded test admits
+only static bodies: a character that comes down on its level top rests there and is not grounded
+(open). The slide judges a contact with the capsule
+inflated by `offset`, the grounded test with the bare capsule, which meets a box's top edge a
+little lower and so leaning more: where the level part of the bare contact's normal is between
+the limit's sine and `1 + offset / radius` times it (1.9 mm of a 0.32 m capsule's place beyond
+the edge at 50°) the non-slip rule rests a character that is not grounded (open, pinned ignored
+in `tests/character_hold.rs`; the grounded test stays what a consumer's own bare cast judged by
+`World::support_of` finds). A walker that comes down slowly round such an edge beside another
+character's head, which is no ground, stops inside that band: off a 1.55 m terrace at 0.4 to
+4 m/s, with a rider's top 0.25 m over the terrace 0.05 or 0.2 m aside of its way, in 5 of 6
+walks (open, pinned ignored beside the other). A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
 stake's tip, is no walkable support though its contact normal points up (#603): a character on
 it is not grounded, does not snap to it and is not held there by the non-slip rule, and the
 descent it blocks runs off it (down the touched face, or along the ridge two such points make,
@@ -379,12 +423,31 @@ the whole motion up the wall and holds the character there until the fall outwei
 (mmorpg#1580). Between two static walls whose slides run into each other
 (a crease of two too-steep faces) the slide follows the line the two meet in, keeping `offset`
 to both and, as on either wall, no motion up along it unless the desired motion rises, so a fall
-into a sloping crease slides down it and a level crease holds it (mmorpg#1526). Motion stops `offset` short of whichever touched surface it
+into a sloping crease slides down it and a level crease holds it (mmorpg#1526). The slides run
+into each other when the next cast, which leans off the wall just met, would meet the other
+again; between walls more than a right angle apart it does however small the motion's share into
+them, so a fall or a jump pressed into a pocket of two upright faces follows their crease whole,
+whatever its speed. Where the passes are used up on surfaces that share no such crease (a wall
+and another character, two characters, the walls round a nook), what they leave of a descent is
+cast once more: along the line the last two surfaces too steep to stand on meet in (another
+character is such a surface), which is straight down between upright ones and down beside a head
+that lies against a wall; straight down where they meet in no line or the line would lead up. A
+level line carries no descent, so a level crease holds a fall as before, and only the motion's
+share along it is cast. The cast never descends by more than the move asks for, and a move that
+stepped up (below) casts nothing: a step-up leaves its lift as a descent for the next pass, which
+sets the character down on the step, and where no pass does (the step-up was the last, or the
+passes after it were used up on other surfaces) the character keeps what is left of the lift. Being
+used up between surfaces takes two passes, so with `max_slides` 1 nothing is cast and a move ends
+at the first surface it meets (`tests/character_hold.rs`). Motion stops `offset` short of whichever touched surface it
 reaches first along its normal, not only the first one touched. `CharacterMove::autostep:
 Option<Autostep>` is chosen per move, as a consumer chooses Rapier's controller for each call
 (ARPG: a walk, when the previous result had `ground_contact` and the player does not take off;
-jumps and falls never step). A move with it that runs into a non-walkable static surface steps up as Rapier's
-autostep does: room above for `max_height`, room on top for `min_width`, no too-steep slope there;
+jumps and falls never step). A move with it that runs into a non-walkable static surface, or into another
+character, steps up as Rapier's
+autostep does: room above for `max_height`, room on top for `min_width`, no too-steep slope there
+and no other character to stand on (a step never lands on a head; past a neighbour the move only
+grazes it still reaches static ground that rises beyond, which is how a crowd makes its way
+over rolling ground);
 it is lifted by the step's height and nudged forward by up to `min_width`. A capsule meeting a
 step's rounded edge may climb it over several moves, as on Rapier. Snapping to the ground applies
 only to moves whose translation did not rise (as Rapier), so a step or a slide up an edge keeps its
