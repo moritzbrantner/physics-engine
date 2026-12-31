@@ -215,6 +215,7 @@ pub fn all() -> Vec<Scenario> {
         scenarios::push::scenario(),
         scenarios::slopes::scenario(),
         scenarios::crease::scenario(),
+        scenarios::pocket::scenario(),
         scenarios::overhang::scenario(),
         scenarios::steep_jump::scenario(),
         scenarios::greyhaven_rocks::scenario(),
