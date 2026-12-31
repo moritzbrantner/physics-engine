@@ -306,18 +306,34 @@ rounded top, however level the contact, is a face too steep to stand on, so a ch
 comes down on a head slides off it, and where a wall or a second head beside it leads the slide
 back, down along the line the two meet in (below). Rests on heads remain, none of them
 grounded. Three are exactly balanced: over the middle of one head, where nothing leans, until the
-character steers; in the plane through a head's axis square to a wall beside it, until it steers
+character steers (where that head's character stands against a wall, not by steering into the
+wall or along it with the wall on the right: a character that meets another head-on sidesteps to
+its right, here into the wall); in the plane through a head's axis square to a wall beside it, until it steers
 along the wall; on the line between two heads, until it steers off that line (steering at one of
 the two it may stay). One is stable: a cup of three or more surfaces none of which holds a
-character up, with no line of two that leads down out of it. Measured are the heads of two
-characters 0.82 m apart with a wall 0.5 m before their axes, and three or four heads of a block
-0.82 m apart: a character that comes down within 0.4 m of the cup's middle along the wall
+character up, with no line of two that leads down out of it. Three cups are measured. The heads
+of two characters 0.82 m apart with a wall 0.5 m before their axes, and three or four heads of a
+block 0.82 m apart: a character that comes down within 0.4 m of the cup's middle along the wall
 (0.2 m in a block) settles into it and stays, whatever it steers for, while the characters below
-do not give way (`max_push` `None`). Where they give way it pushes them apart and comes down:
-beside the wall 95 of 102 such falls were on the ground within 53 ticks, as all 84 in the blocks
-were within 34; the other 7 stayed up, exactly in the cup's middle, where the character pushes
-neither neighbour, or lower between two who had given way a little (open). A walker exactly head-on at a wider character's top beside a ledge likewise
-stays on the ledge, grounded, until it steers aside (`tests/character_hold.rs`). A kinematic or
+do not give way (`max_push` `None`). Where they give way and have room to, it pushes them apart
+and comes down: beside the wall 95 of 102 such falls were on the ground within 53 ticks, as all
+84 in the blocks were within 34; the other 7 stayed up, exactly in the cup's middle, where the
+character pushes neither neighbour, or lower between two who had given way a little (open). And
+the corner of two walls with one head: a character that comes down in the corner beside one
+other on the corner's diagonal (on foot 0.2 to 0.6 m from its axis, a rider of 0.62 m 0.43 to
+0.8 m) stays, whatever it steers for, while that character does not give way; beside one wall
+alone the same fall is on the ground within 45 ticks. Here a character that gives way does not
+free it by itself: only the level share of a move toward another character pushes it, and the
+descent down the corner has none. Without steering, or steering into the corner, the character
+stays for good and the one below is not moved; steering at that one or along a wall it pushes it
+away by no more than it steers with, and comes down when the other is clear of it: after 51 to
+890 ticks where a held character steers 0.83 mm a tick, up to 905 where a rider presses into
+the corner meanwhile; one on foot that walks into the corner ends under it, which then is
+balanced over its head against the walls, as above (open: whether a descent is to push a
+character that gives way is undecided). A walker exactly head-on at a wider character's top beside a ledge likewise
+stays on the ledge, grounded, until it steers aside; where that character stands 0.3 m farther
+from the ledge, its top 0.05 or 0.15 m over it, the walker leaves the ledge and rests between
+its edge and the head, not grounded, until it steers aside (`tests/character_hold.rs`). A kinematic or
 dynamic body that is no character is still ground to the slide, though the grounded test admits
 only static bodies: a character that comes down on its level top rests there and is not grounded
 (open). The slide judges a contact with the capsule
@@ -326,7 +342,10 @@ little lower and so leaning more: where the level part of the bare contact's nor
 the limit's sine and `1 + offset / radius` times it (1.9 mm of a 0.32 m capsule's place beyond
 the edge at 50°) the non-slip rule rests a character that is not grounded (open, pinned ignored
 in `tests/character_hold.rs`; the grounded test stays what a consumer's own bare cast judged by
-`World::support_of` finds). A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
+`World::support_of` finds). A walker that comes down slowly round such an edge beside another
+character's head, which is no ground, stops inside that band: off a 1.55 m terrace at 0.4 to
+4 m/s, with a rider's top 0.25 m over the terrace 0.05 or 0.2 m aside of its way, in 5 of 6
+walks (open, pinned ignored beside the other). A triangle-mesh point or ridge whose faces are all steeper than `max_slope`, such as a
 stake's tip, is no walkable support though its contact normal points up (#603): a character on
 it is not grounded, does not snap to it and is not held there by the non-slip rule, and the
 descent it blocks runs off it (down the touched face, or along the ridge two such points make,
