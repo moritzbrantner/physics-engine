@@ -51,7 +51,7 @@ The model is as simple as spilt liquid allows: no droplet knows another.
 - **A droplet** flies its parabola until a ray along its way meets a surface. It does not splash. `impacts`
   reports what it met; under a ceiling it drops off again.
 - **A puddle** is a disc on one surface, `film` deep (8 mm) and up to `widest` (0.4 m) in radius. What lands
-  within that distance of its middle joins it. What lands on a full one lies down beside it, past the full
+  within that distance of its middle joins it. What lands on a full one lies down at its rim, past the full
   ones, down a step, or over the edge, so a pool is several puddles and spreads as more is poured.
 - **On a slope** or a wall a puddle slides, as fast as `viscosity` (m²/s) lets a film this deep: water 2.4 m/s down
   a wall, olive oil 1.4 m/s, honey 3 cm/s (`Liquid::slides`). Where the slope ends, at another surface or an
