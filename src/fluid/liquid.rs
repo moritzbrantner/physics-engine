@@ -15,9 +15,9 @@ pub struct LiquidConfig {
     pub gravity: Vector,
     /// kg/m³, 1000 by default ([`Impact::mass`]).
     pub density: Real,
-    /// How fast a surface stops the liquid, 1/s, 4 by default: a puddle slides down a slope of
-    /// angle a at `9.81 · sin(a) / friction` m/s.
-    pub friction: Real,
+    /// Kinematic, m²/s: how thick it is. 1e-6 by default; olive oil 1e-4, honey 7e-3. Thicker
+    /// liquid slides ([`Liquid::slides`]), spreads and drains more slowly.
+    pub viscosity: Real,
     /// Metres deep that it lies, 0.008 by default.
     pub film: Real,
     /// Metres from the middle of the widest puddle to its rim, 0.4 by default. What falls on a
@@ -38,7 +38,7 @@ impl Default for LiquidConfig {
         Self {
             gravity: Vector(0.0, -9.81, 0.0),
             density: 1000.0,
-            friction: 4.0,
+            viscosity: 1e-6,
             film: 0.008,
             widest: 0.4,
             lasts: Real::INFINITY,
@@ -150,10 +150,14 @@ const OVERHANG: Real = -0.2;
 const FLAT: Real = 0.95;
 /// Full puddles that overflowing liquid passes at most, before it stays and stands deeper.
 const HOPS: u32 = 6;
-/// A puddle at an edge empties in this many steps, if full.
+/// A puddle of water at an edge empties in this many steps, if full.
 const POURS: Real = 16.0;
-/// How fast a puddle takes its width, 1/s.
+/// How fast a puddle of water takes its width, 1/s.
 const WIDENS: Real = 5.0;
+/// At this viscosity (m²/s) both take twice as long.
+const THICK: Real = 1e-3;
+/// A surface's drag on a fast film: its share of the speed squared over the depth.
+const DRAG: Real = 0.013;
 /// Nothing in a fluid moves faster (m/s).
 const TOP_SPEED: Real = 100.0;
 const PI: Real = std::f32::consts::PI;
@@ -187,7 +191,7 @@ impl Liquid {
         if !config.gravity.finite()
             || config.gravity.length() > 1e4
             || !(config.density > 0.0 && config.density < 1e6)
-            || !(1e-3..1e6).contains(&config.friction)
+            || !(0.0..=1e3).contains(&config.viscosity)
             || !(1e-3..=100.0).contains(&config.widest)
             || !(config.film > 0.0 && config.film <= config.widest)
             || config.lasts.is_nan()
@@ -363,16 +367,30 @@ impl Liquid {
             self.impacts.clear();
             return result;
         }
-        let (config, unit) = (self.config, self.unit);
+        let (config, unit, widens) = (self.config, self.unit, WIDENS * self.runs());
         self.droplets.retain(|d| d.age < config.lasts);
         self.puddles.retain_mut(|p| {
             p.age += dt;
             let wide = (p.volume / (PI * config.film)).sqrt().min(config.widest) * unit;
-            p.radius += (wide - p.radius) * (WIDENS * dt).min(1.0);
+            p.radius += (wide - p.radius) * (widens * dt).min(1.0);
             p.depth = p.volume / (PI * (p.radius / unit) * (p.radius / unit)) * unit;
             p.volume > 0.0 && p.age < config.lasts
         });
         Ok(())
+    }
+
+    /// How fast a full puddle slides down a slope of this `sine`, m/s: gravity against the film's
+    /// viscosity (Nusselt's `3 ν v / film²`) and its drag on the surface (`0.013 v² / film`).
+    pub fn slides(&self, sine: Real) -> Real {
+        let (film, viscosity) = (self.config.film, self.config.viscosity);
+        let pull = sine * self.config.gravity.length();
+        let (thick, fast) = (3.0 * viscosity / (film * film), DRAG / film);
+        2.0 * pull / (thick + (thick * thick + 4.0 * fast * pull).sqrt()).max(1e-9)
+    }
+
+    /// How readily the liquid spreads and drains, against water's 1.
+    fn runs(&self) -> Real {
+        1.0 / (1.0 + self.config.viscosity / THICK)
     }
 
     /// Gravity along a surface of normal `n`; none where it holds a puddle.
@@ -394,7 +412,7 @@ impl Liquid {
     /// still on a static body is only looked at when static geometry `changed`.
     fn slide(&mut self, world: &World, dt: Real, changed: bool) -> Result<(), Error> {
         let (filter, lift) = (self.config.filter, LIFT * self.unit);
-        let pour = self.full() / POURS;
+        let pour = self.full() * self.runs() / POURS;
         for i in 0..self.puddles.len() {
             let mut p = self.puddles[i];
             if let Some(to) = p.empties {
@@ -409,7 +427,9 @@ impl Liquid {
                 });
                 continue;
             }
-            let flow = self.downhill(p.normal) * (1.0 / self.config.friction);
+            let down = self.downhill(p.normal);
+            let sine = down.length() / (self.config.gravity.length() * self.unit).max(1e-9);
+            let flow = down.unit() * (self.slides(sine) * self.unit);
             let body = world.body(p.body);
             let held = body.is_some_and(|b| b.mass == 0.0 && !b.external);
             if flow == Vector::ZERO && held && !changed {

@@ -25,7 +25,7 @@ const DT: f64 = 1.0 / 60.0;
 
 /// The hash after [`TICKS`] steps, the same natively (debug and release) and on wasm32. With
 /// std's `atan2`, `cos` and `hypot` (glibc 2.41+) the native hash was 0x3dc0c94c76b431fc.
-pub const PINNED: u64 = 0x093e_37fc_88fe_d76f;
+pub const PINNED: u64 = 0x903f_0911_620c_6025;
 
 /// FNV-1a over the bits of every value fed to it.
 struct Hash(u64);

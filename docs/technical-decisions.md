@@ -154,6 +154,8 @@ sound stay in the games.
 - **As simple as it can be** (owner, 2026-12-31: "We don't need splash or something, we need a very
   simplified model"). The first version (#668) was a position-based fluid with a shallow-water film,
   splashes, cohesion, viscosity and boiling. Droplets now fly alone and lie down as a few broad puddles.
+  `LiquidConfig::viscosity` came back as one number (owner, 2026-12-31): it sets how fast a puddle slides, spreads
+  and drains, by the closed form of a film on a slope, not by a simulation of its own.
 - **No Rapier oracle.** Rapier has no fluids, so D4's scenarios and speed gate do not apply. The tests
   (`tests/fluids.rs`) judge against conservation, statics and closed forms: a round pool, a jet's
   parabola, a puddle's speed down a slope, a thermal's height over time. Cost is held by the
