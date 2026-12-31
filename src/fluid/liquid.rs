@@ -148,6 +148,9 @@ const LEVEL: Real = 0.03;
 const OVERHANG: Real = -0.2;
 /// Surfaces whose normals agree this well (cosine) are one, to a puddle.
 const FLAT: Real = 0.95;
+/// How far from a full puddle's middle its overflow lies down, in full radii: a drop there still
+/// touches it, so a pool grows in one piece.
+const BESIDE: Real = 1.2;
 /// Full puddles that overflowing liquid passes at most, before it stays and stands deeper.
 const HOPS: u32 = 6;
 /// A puddle of water at an edge empties in this many steps, if full.
@@ -623,7 +626,7 @@ impl Liquid {
             }
             out = (out - n * n.dot(out)).unit();
             let above = middle + n * lift;
-            let mut way = out * (1.7 * widest);
+            let mut way = out * (BESIDE * widest);
             if let Some(hit) = ahead(world, filter, above, way)? {
                 way = hit.point - out * lift - above;
                 out -= hit.normal * (2.0 * out.dot(hit.normal));

@@ -70,6 +70,20 @@ fn water_poured_on_one_spot_spreads_as_a_round_film_and_comes_to_rest() {
         assert!((0.007..0.02).contains(&p.depth), "{p:?}");
         assert!(p.point.1.abs() < 1e-4 && p.normal == V::Y);
     }
+    // In one piece: from any puddle to every other over puddles that touch.
+    let puddles = water.puddles();
+    let mut reached = vec![0];
+    let mut next = 0;
+    while let Some(&from) = reached.get(next) {
+        next += 1;
+        for (i, p) in puddles.iter().enumerate() {
+            let gap = (p.point - puddles[from].point).length();
+            if !reached.contains(&i) && gap <= p.radius + puddles[from].radius {
+                reached.push(i);
+            }
+        }
+    }
+    assert_eq!(reached.len(), puddles.len(), "{puddles:?}");
 }
 
 #[test]
