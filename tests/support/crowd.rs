@@ -15,7 +15,7 @@ use physics_engine::{
 
 pub const TICKS: u32 = 360;
 /// Every position of every tick, the same natively, with and without `parallel`, and on wasm32.
-pub const PINNED: u64 = 0xbebe_3210_11f0_3543;
+pub const PINNED: u64 = 0x5807_a773_9d6b_d8d3;
 
 pub const COUNT: usize = 160;
 pub const HALF: f32 = 0.58;

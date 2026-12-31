@@ -31,8 +31,8 @@ pub struct CharacterSettings {
     pub snap_to_ground: Option<Real>,
     /// Collide-and-slide passes per move, one for each surface met. Passes that are all used
     /// up between surfaces leave a descent, which is cast once more along the line the last two
-    /// meet in. That takes two passes: with 1 nothing more is cast, and a move ends at the first
-    /// surface it meets.
+    /// meet in, unless the move stepped up. That takes two passes: with 1 nothing more is cast,
+    /// and a move ends at the first surface it meets.
     pub max_slides: u8,
     /// Planar movement: the character stays at its height and moves only horizontally. Such a
     /// character needs no floor collider and is always grounded, with `support` `None`.
@@ -1746,6 +1746,8 @@ impl World {
         // stand on or another character, by their contact normals (more than `CREASE_SIN` apart;
         // zero: none). Ground under the character and a step-up forget them.
         let mut walls = [V::ZERO; 2];
+        // Whether a pass of this move stepped up.
+        let mut stepped = false;
         for _ in 0..s.max_slides {
             path.push(pose.position);
             let length = remaining.length();
@@ -1870,7 +1872,6 @@ impl World {
                 && self
                     .index(hit.body)
                     .is_ok_and(|i| !self.bodies[i].movable())
-                && !self.characters.contains(hit.body)
                 && let Some(lift) = self.step_up(id, pose, rest, s, (step, hit.body), hits)?
             {
                 path.push(pose.position);
@@ -1880,6 +1881,7 @@ impl World {
                 remaining = rest - lift;
                 last_face = None;
                 walls = [V::ZERO; 2];
+                stepped = true;
                 continue;
             }
             // On walkable ground the character never slips down the slope unless its
@@ -2021,14 +2023,19 @@ impl World {
         // or it would lead up, the descent is cast straight down, so that otherwise only a
         // surface facing up holds a fall.
         //
-        // No more descent is cast than the move asks for. A step-up leaves its lift as a descent
-        // for the next pass, which sets the character down on the step; one taken on the last
-        // pass keeps its lift, and this cast must not take it back and set the character down
-        // on the step's rounded edge instead. One pass alone is not used up between surfaces: with
-        // `max_slides` 1 a move ends at the first surface it meets.
+        // A move that stepped up casts nothing more. The step-up leaves its lift as a descent for
+        // the next pass, which sets the character down on the step. Where no pass does, because
+        // the step-up was the last or the passes after it were used up on other surfaces, the
+        // character keeps what is left of the lift and walks on over the step on its next move
+        // (how one in a press, its passes used up on its neighbours, gets onto a step); this
+        // cast would take the lift back, by as much as the move asks to descend, and set the
+        // character down on the step's rounded edge instead. No other move's cast descends by
+        // more than the move asks for either. One pass alone is not used up between surfaces:
+        // with `max_slides` 1 a move ends at the first surface it meets.
         let asked = (-desired.dot(up)).max(0.0);
         let fall = (-remaining.dot(up)).min(asked);
-        if s.max_slides > 1 && result.contacts == s.max_slides && fall > s.offset * 1e-3 {
+        if !stepped && s.max_slides > 1 && result.contacts == s.max_slides && fall > s.offset * 1e-3
+        {
             let mut cast = -up * fall;
             let line = walls[0].cross(walls[1]);
             if line.length() > CREASE_SIN {

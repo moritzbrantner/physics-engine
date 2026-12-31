@@ -406,16 +406,21 @@ cast once more: along the line the last two surfaces too steep to stand on meet 
 character is such a surface), which is straight down between upright ones and down beside a head
 that lies against a wall; straight down where they meet in no line or the line would lead up. A
 level line carries no descent, so a level crease holds a fall as before, and only the motion's
-share along it is cast. The cast never descends by more than the move asks for: a step-up (below)
-leaves its lift as a descent for the next pass, and one taken on the last pass keeps it. Being
+share along it is cast. The cast never descends by more than the move asks for, and a move that
+stepped up (below) casts nothing: a step-up leaves its lift as a descent for the next pass, which
+sets the character down on the step, and where no pass does (the step-up was the last, or the
+passes after it were used up on other surfaces) the character keeps what is left of the lift. Being
 used up between surfaces takes two passes, so with `max_slides` 1 nothing is cast and a move ends
 at the first surface it meets (`tests/character_hold.rs`). Motion stops `offset` short of whichever touched surface it
 reaches first along its normal, not only the first one touched. `CharacterMove::autostep:
 Option<Autostep>` is chosen per move, as a consumer chooses Rapier's controller for each call
 (ARPG: a walk, when the previous result had `ground_contact` and the player does not take off;
-jumps and falls never step). A move with it that runs into a non-walkable static surface steps up as Rapier's
+jumps and falls never step). A move with it that runs into a non-walkable static surface, or into another
+character, steps up as Rapier's
 autostep does: room above for `max_height`, room on top for `min_width`, no too-steep slope there
-and no other character to stand on (a move that runs into a character never steps);
+and no other character to stand on (a step never lands on a head; past a neighbour the move only
+grazes it still reaches static ground that rises beyond, which is how a crowd makes its way
+over rolling ground);
 it is lifted by the step's height and nudged forward by up to `min_width`. A capsule meeting a
 step's rounded edge may climb it over several moves, as on Rapier. Snapping to the ground applies
 only to moves whose translation did not rise (as Rapier), so a step or a slide up an edge keeps its

@@ -84,7 +84,7 @@ fn a_dense_crowd_stays_apart_and_out_of_the_scenery() {
         );
     }
     assert!(pushed > 1000, "{pushed} pushes");
-    // 1615 with these step-ups; 370 without any, of characters put down on the step or come
+    // 1308 with these step-ups; 370 without any, of characters put down on the step or come
     // up its ramps.
     assert!(on_the_step > 800, "{on_the_step} moves ended on the step");
     assert!(touching > 200, "{touching} ticks with characters in touch");

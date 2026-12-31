@@ -21,12 +21,13 @@
 //!
 //! What a repair of these must not do is pinned in the last sections: hold him between a head
 //! and a wall, a ledge or a second head, where he came down while heads were ground (the rests
-//! that remain there, each exactly balanced, are the controls), and take back a step-up.
+//! that remain there, each exactly balanced, are the controls), take back a step-up, or keep a
+//! crowd from stepping past its neighbours onto ground that rises.
 use physics_engine::{
     BodyId,
     approximate::{
-        Autostep, Body, CharacterMove, CharacterMoveResult, CharacterSettings, Config, Quaternion,
-        QueryFilter, QueryPose, Shape, Vector as V, World,
+        Autostep, Body, CharacterMove, CharacterMoveResult, CharacterSettings, Config,
+        HeightfieldDesc, Quaternion, QueryFilter, QueryPose, Shape, Vector as V, World,
     },
 };
 
@@ -1100,11 +1101,11 @@ fn walk_at_a_fence(man_behind: bool) -> f32 {
     })
 }
 
-/// Where the walker runs into something static but the place to step onto is a head, he does
-/// not step: the fence is in his way, the head behind it is what a step would land on. (The
-/// walker above runs into the head itself, and a move that runs into a character never tries
-/// a step; this is the scene the landing's own test decides.) Control: with nobody behind the
-/// fence he tries its top, 54 mm up.
+/// Nor where the walker runs into something static and the place to step onto is a head: the
+/// fence is in his way, the head behind it is what a step would land on, and the step-up's
+/// landing test refuses it as it refuses the head the walker above runs into. (Of the tests
+/// here only this one fails without that test.) Control: with nobody behind the fence he tries
+/// its top, 54 mm up.
 #[test]
 fn a_walker_at_a_fence_does_not_step_onto_the_head_behind_it() {
     let rose = walk_at_a_fence(true);
@@ -1454,7 +1455,7 @@ fn step_from(w: &mut World, walker: BodyId, wish: V) -> (CharacterMoveResult, Op
 /// keeps the lift and walks on over the step (how a man in a press, his passes used up on his
 /// neighbours, gets onto a step at all). The cast of what used-up passes leave of a descent
 /// once took the lift for one and put him back down on the step's rounded edge, where he hung or
-/// slid back: it casts no more descent than the move asks for.
+/// slid back: a move that stepped up casts nothing more.
 ///
 /// Crusader's four passes: a man walks along a wall into the corner it makes with a buttress
 /// turned 20° out of it, where a step 0.3 m high begins 5 mm ahead. Ground, wall, buttress and
@@ -1511,6 +1512,102 @@ fn a_step_up_on_the_last_of_two_passes_keeps_its_lift() {
     assert!(on_the_step.is_some(), "feet at {:?}", feet(&w, walker));
 }
 
+/// Nor does the lift depend on how hard the walker presses down. With two passes a move and a
+/// press of 50 mm instead of Crusader's 4 mm, the cast took back 50 mm of every step-up's lift,
+/// by as much as the move asked to descend: the walker came to rest on the step's rounded edge,
+/// 0.19 m up, for good. He walks on over the step as he always did.
+#[test]
+fn a_walker_who_presses_down_hard_walks_on_over_a_riser() {
+    let mut w = ground();
+    let step = w
+        .add_body(Body::keyed(
+            2,
+            Shape::Box(V(5.0, 0.15, 2.0)),
+            V(5.0, 0.15, 0.0),
+            0.0,
+        ))
+        .unwrap();
+    let walker = soldier(&mut w, 10, RADIUS, V(-0.5, OFFSET, 0.0));
+    let two_passes = CharacterSettings {
+        max_slides: 2,
+        ..settings()
+    };
+    w.add_character(walker, two_passes).unwrap();
+    let mut out = Vec::new();
+    for _ in 0..120 {
+        let walk = CharacterMove {
+            body: walker,
+            desired: V(3.2 * DT, -0.05, 0.0),
+            exclude: None,
+            autostep: Some(STEP_UP),
+        };
+        w.move_characters(&[walk], &mut out).unwrap();
+    }
+    let ends = feet(&w, walker);
+    assert!(
+        out[0].grounded
+            && out[0].support == Some(step)
+            && (ends.1 - (0.3 + OFFSET)).abs() < 1e-4
+            && ends.0 > 5.0,
+        "ends at {ends:?}: {:?}",
+        out[0]
+    );
+}
+
+/// The first move of a man who stands at a riser 0.3 m high and starts to walk at it, pressing
+/// down by `press`, with another who does not give way touching him from behind, 0.2 m aside.
+fn start_at_a_riser_with_a_man_behind(press: f32) -> CharacterMoveResult {
+    let reach = RADIUS + OFFSET;
+    let mut w = ground();
+    w.add_body(Body::keyed(
+        2,
+        Shape::Box(V(5.0, 0.15, 2.0)),
+        V(5.0, 0.15, 0.0),
+        0.0,
+    ))
+    .unwrap();
+    let walker = soldier(&mut w, 10, RADIUS, V(-reach, OFFSET, 0.0));
+    let between = RADIUS + reach;
+    let back = libm::sqrtf(between * between - 0.2 * 0.2);
+    let behind = Man::standing(&mut w, 11, RADIUS, V(-reach - back, 0.0, 0.2));
+    root(&mut w, &behind);
+    touches(&w, walker, &[behind.id]);
+    let walk = CharacterMove {
+        body: walker,
+        // What Crusader's man walks in his first tick from rest.
+        desired: V(22.0 * DT * DT, -press, 0.0),
+        exclude: None,
+        autostep: Some(STEP_UP),
+    };
+    let mut out = Vec::new();
+    w.move_characters(&[walk], &mut out).unwrap();
+    out[0]
+}
+
+/// A step-up on an earlier pass keeps what the passes after it leave of its lift. The ground
+/// uses up the first pass and the riser the second, which steps up; the third sets him down on
+/// the step's rounded edge and the fourth slides him back down it into the man behind. That
+/// uses up the passes with a descent left over, and the cast of what used-up passes leave once
+/// took it: down along the line the edge and the man meet in, by as much as the move asked to
+/// descend, so that a man in a press sank a little farther back with every step-up he tried
+/// (4 mm a move under Crusader's press). What he keeps is what the passes leave, however hard he
+/// presses down.
+#[test]
+fn a_step_up_on_an_earlier_pass_keeps_what_the_passes_leave_of_its_lift() {
+    let moved = start_at_a_riser_with_a_man_behind(0.004);
+    assert!(
+        moved.contacts == 4 && moved.translation.1 > 0.0 && moved.translation.1 < 0.05,
+        "the move of the step-up: {moved:?}"
+    );
+    for press in [0.001, 0.02, 0.05] {
+        let pressed = start_at_a_riser_with_a_man_behind(press);
+        assert!(
+            (pressed.translation - moved.translation).length() < 1e-6,
+            "pressing down by {press} m: {pressed:?}, by 0.004 m: {moved:?}"
+        );
+    }
+}
+
 /// Six ranks of six men, `room` apart with every other rank `stagger` aside, walk at 3.2 m/s
 /// against a step `high`, moved as Crusader moves them, for fifteen seconds. Returns how many
 /// of them ever stood grounded on the step.
@@ -1553,10 +1650,9 @@ fn climbers(high: f32, room: f32, stagger: f32) -> usize {
 
 /// A crowd gets onto a low step by such step-ups: one man alone, his passes not used up, is set
 /// down on the step's rounded edge and slides back (an older gap). Of 288 men in eight crowds
-/// 116 got onto steps of 0.3 and 0.4 m before any of this; 49 while the lift was taken back;
-/// 107 now, and 114 with nothing cast for used-up passes at all: the rest are men who no longer
-/// hang in the air between their neighbours over the step's edge, and fall. The count moves
-/// with any change to a crowd's motion, so the bound is far from all of these.
+/// 116 got onto steps of 0.3 and 0.4 m before any of this (61 and 55); 49 while the lift was
+/// taken back; 107 now (38 and 69). The count moves with any change to a crowd's motion, so the
+/// bound is far from all of these.
 #[test]
 fn a_crowd_gets_onto_a_low_step() {
     let mut climbed = 0;
@@ -1566,4 +1662,88 @@ fn a_crowd_gets_onto_a_low_step() {
         }
     }
     assert!(climbed > 75, "{climbed} of 288 men got onto the step");
+}
+
+// ---- A crowd over rolling ground ----
+
+/// `side` ranks of `side` men, `room` apart, walk +X at `speed` m/s for 400 ticks over rolling
+/// ground, moved as Crusader moves them: a heightfield of 0.5 m cells, at column `c` and row `r`
+/// `amplitude * sin(0.9 c) * cos(0.7 r)` high (0.6 m: its steepest facets 46 degrees). Returns
+/// the mean way they made along X, in metres.
+fn way_over_rolling_ground(amplitude: f32, side: usize, room: f32, speed: f32) -> f32 {
+    const CELL: f32 = 0.5;
+    const COLUMNS: usize = 141;
+    const ROWS: usize = 61;
+    let origin = V(-10.0, 0.0, -15.0);
+    let height = |c: f32, r: f32| amplitude * libm::sinf(0.9 * c) * libm::cosf(0.7 * r);
+    let mut w = World::new(Config {
+        gravity: V::ZERO,
+        ..Config::default()
+    })
+    .unwrap();
+    w.add_heightfield(
+        HeightfieldDesc {
+            origin,
+            cell_size: (CELL, CELL),
+            columns: COLUMNS,
+            rows: ROWS,
+            heights: (0..COLUMNS * ROWS)
+                .map(|k| height((k % COLUMNS) as f32, (k / COLUMNS) as f32))
+                .collect(),
+            removed_cells: None,
+            material: Default::default(),
+        },
+        Some(1),
+    )
+    .unwrap();
+    let mut men = Vec::new();
+    for rank in 0..side {
+        for file in 0..side {
+            let (x, z) = (
+                -room * rank as f32,
+                room * (file as f32 - 0.5 * (side - 1) as f32),
+            );
+            // Clear of the ground, wherever it leans: he falls the rest.
+            let over = height((x - origin.0) / CELL, (z - origin.2) / CELL) + amplitude + 0.2;
+            let key = (100 + rank * side + file) as u64;
+            let id = soldier(&mut w, key, RADIUS, V(x, over, z));
+            men.push((Man::new(id, V::X * (speed / SPEED)), x));
+        }
+    }
+    let (mut moves, mut out) = (Vec::new(), Vec::new());
+    for _ in 0..400 {
+        moves.clear();
+        moves.extend(men.iter_mut().map(|(man, _)| man.intend()));
+        w.move_characters(&moves, &mut out).unwrap();
+        for ((man, _), result) in men.iter_mut().zip(&out) {
+            man.settle(result);
+        }
+    }
+    let way: f32 = men
+        .iter()
+        .map(|(man, from)| {
+            let at = feet(&w, man.id);
+            assert!(
+                at.1 > -amplitude - 0.1,
+                "he fell through the ground: {at:?}"
+            );
+            at.0 - from
+        })
+        .sum();
+    way / men.len() as f32
+}
+
+/// A crowd makes its way over rolling ground by step-ups too: where a walker runs into a
+/// neighbour he only grazes, the step-up test looks past that neighbour, and where static
+/// ground rises there he is lifted onto it. The slide once refused every step-up at another
+/// character, though only one that would land on a head is to be refused (the step-up's own
+/// landing test does that): the crowd then made 5.93 and 9.29 m of way in 400 ticks at 5.6 m/s
+/// (ranks 0.7 and 0.82 m apart) where it had made 14.18 and 14.18 m, and makes 14.18 and
+/// 14.63 m. One man alone walks the same way with either rule.
+#[test]
+fn a_crowd_makes_its_way_over_rolling_ground() {
+    for room in [0.7, 0.82] {
+        let way = way_over_rolling_ground(0.6, 6, room, 5.6);
+        assert!(way > 11.5, "{room} m apart: {way} m of way on average");
+    }
 }
