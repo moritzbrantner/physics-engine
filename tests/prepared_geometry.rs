@@ -1,9 +1,9 @@
 //! Prepared hulls, meshes and heightfields (#528): admission through a shared preparation is
 //! exactly `add_convex_hull` / `add_triangle_mesh` / `add_heightfield`.
 use physics_engine::approximate::{
-    Body, Config, ConvexHullDesc, HeightfieldDesc, Material, PreparedConvexHull,
-    PreparedHeightfield, PreparedTriangleMesh, QueryFilter, RayCast, Shape, TriangleMeshDesc,
-    Vector as V, World,
+    Body, Config, ConvexHullDesc, HeightfieldDesc, HeightfieldPreparation, Material,
+    PreparedConvexHull, PreparedHeightfield, PreparedTriangleMesh, QueryFilter, RayCast, Shape,
+    TriangleMeshDesc, Vector as V, World,
 };
 
 fn hull_vertices() -> Vec<V> {
@@ -189,6 +189,25 @@ fn prepared_heightfield_admission_matches_add_heightfield_in_differently_configu
             assert_eq!(states[0], states[1]);
         }
     }
+}
+
+#[test]
+fn a_heightfield_prepared_in_parts_is_the_one_prepared_at_once() {
+    let desc = terrain();
+    let whole = format!("{:?}", PreparedHeightfield::new(&desc).unwrap());
+    let cells = (desc.columns - 1) * (desc.rows - 1);
+    for step in [1, 7, cells] {
+        let mut preparation = HeightfieldPreparation::new(&desc).unwrap();
+        let mut calls = 1;
+        while !preparation.advance(step).unwrap() {
+            calls += 1;
+        }
+        assert_eq!(calls, cells.div_ceil(step));
+        assert_eq!(format!("{:?}", preparation.finish().unwrap()), whole);
+    }
+    let mut bad = terrain();
+    bad.heights.pop();
+    assert!(HeightfieldPreparation::new(&bad).is_err());
 }
 
 #[test]

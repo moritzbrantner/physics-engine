@@ -4,7 +4,8 @@
 
 use super::{Body, BodyId, Error, Material, Real, Shape, Vector as V, World, primitive};
 use geometry_kernels::heightfield::{
-    HeightfieldContact3, HeightfieldData3, HeightfieldDiagonal3, PreparedHeightfield3,
+    HeightfieldBuild3, HeightfieldContact3, HeightfieldData3, HeightfieldDiagonal3,
+    PreparedHeightfield3,
 };
 
 /// Index of a terrain in its world.
@@ -38,67 +39,101 @@ pub(super) struct Terrain {
     pub fingerprint: [u8; 32],
 }
 
-/// A validated description's prepared terrain and the bounds of its body (centre, half extents).
-pub(super) fn prepare(desc: &HeightfieldDesc) -> Result<(Terrain, V, V), Error> {
-    let (dx, dz) = desc.cell_size;
-    if desc.columns < 2
-        || desc.rows < 2
-        || desc.heights.len() != desc.columns * desc.rows
-        || !(dx.is_finite() && dx > 0.0 && dz.is_finite() && dz > 0.0)
-        || !desc.origin.finite()
-        || desc.heights.iter().any(|h| !h.is_finite())
-        || desc
-            .removed_cells
-            .as_ref()
-            .is_some_and(|cells| cells.len() != (desc.columns - 1) * (desc.rows - 1))
-    {
-        return Err(Error::InvalidInput);
+/// A heightfield prepared some cells per call, for a caller that may not stop for the whole grid
+/// (a browser page preparing a large terrain between two frames). Any split gives the
+/// [`PreparedHeightfield`] that [`PreparedHeightfield::new`] gives.
+#[derive(Debug)]
+pub struct HeightfieldPreparation {
+    build: HeightfieldBuild3,
+    centre: V,
+    half_extents: V,
+    #[cfg(feature = "checkpoints")]
+    fingerprint: [u8; 32],
+}
+
+impl HeightfieldPreparation {
+    /// Validates the description as [`PreparedHeightfield::new`] does; no cell is prepared yet.
+    pub fn new(desc: &HeightfieldDesc) -> Result<Self, Error> {
+        let (dx, dz) = desc.cell_size;
+        if desc.columns < 2
+            || desc.rows < 2
+            || desc.heights.len() != desc.columns * desc.rows
+            || !(dx.is_finite() && dx > 0.0 && dz.is_finite() && dz > 0.0)
+            || !desc.origin.finite()
+            || desc.heights.iter().any(|h| !h.is_finite())
+            || desc
+                .removed_cells
+                .as_ref()
+                .is_some_and(|cells| cells.len() != (desc.columns - 1) * (desc.rows - 1))
+        {
+            return Err(Error::InvalidInput);
+        }
+        let o = desc.origin;
+        let columns = (0..desc.columns)
+            .map(|i| f64::from(o.0) + f64::from(dx) * i as f64)
+            .collect();
+        let rows = (0..desc.rows)
+            .map(|i| f64::from(o.2) + f64::from(dz) * i as f64)
+            .collect();
+        let heights = desc
+            .heights
+            .iter()
+            .map(|&h| f64::from(o.1) + f64::from(h))
+            .collect();
+        let build = HeightfieldBuild3::try_new(HeightfieldData3 {
+            columns,
+            rows,
+            heights,
+            active_cells: desc
+                .removed_cells
+                .as_ref()
+                .map(|cells| cells.iter().map(|&removed| !removed).collect()),
+            diagonal: HeightfieldDiagonal3::Fixed,
+        })
+        .map_err(|_| Error::InvalidInput)?;
+        let (low, high) = desc
+            .heights
+            .iter()
+            .fold((Real::INFINITY, Real::NEG_INFINITY), |(l, h), &v| {
+                (l.min(v), h.max(v))
+            });
+        let min = V(o.0, o.1 + low, o.2);
+        let max = V(
+            o.0 + dx * (desc.columns - 1) as Real,
+            o.1 + high,
+            o.2 + dz * (desc.rows - 1) as Real,
+        );
+        Ok(Self {
+            build,
+            centre: (min + max) * 0.5,
+            half_extents: (max - min) * 0.5,
+            #[cfg(feature = "checkpoints")]
+            fingerprint: super::checkpoint::heightfield_fingerprint(desc),
+        })
     }
-    let o = desc.origin;
-    let columns = (0..desc.columns)
-        .map(|i| f64::from(o.0) + f64::from(dx) * i as f64)
-        .collect();
-    let rows = (0..desc.rows)
-        .map(|i| f64::from(o.2) + f64::from(dz) * i as f64)
-        .collect();
-    let heights = desc
-        .heights
-        .iter()
-        .map(|&h| f64::from(o.1) + f64::from(h))
-        .collect();
-    let prepared = PreparedHeightfield3::try_new(HeightfieldData3 {
-        columns,
-        rows,
-        heights,
-        active_cells: desc
-            .removed_cells
-            .as_ref()
-            .map(|cells| cells.iter().map(|&removed| !removed).collect()),
-        diagonal: HeightfieldDiagonal3::Fixed,
-    })
-    .map_err(|_| Error::InvalidInput)?;
-    crate::work::add(
-        crate::work::Counter::HeightfieldPreparations,
-        prepared.preparation().triangles_prepared,
-    );
-    let (low, high) = desc
-        .heights
-        .iter()
-        .fold((Real::INFINITY, Real::NEG_INFINITY), |(l, h), &v| {
-            (l.min(v), h.max(v))
-        });
-    let min = V(o.0, o.1 + low, o.2);
-    let max = V(
-        o.0 + dx * (desc.columns - 1) as Real,
-        o.1 + high,
-        o.2 + dz * (desc.rows - 1) as Real,
-    );
-    let terrain = Terrain {
-        prepared: Some(std::sync::Arc::new(prepared)),
-        #[cfg(feature = "checkpoints")]
-        fingerprint: super::checkpoint::heightfield_fingerprint(desc),
-    };
-    Ok((terrain, (min + max) * 0.5, (max - min) * 0.5))
+
+    /// Prepares up to `cells` more cells. Returns whether all are prepared.
+    pub fn advance(&mut self, cells: usize) -> Result<bool, Error> {
+        self.build.advance(cells).map_err(|_| Error::InvalidInput)
+    }
+
+    /// Prepares what is left and returns the heightfield.
+    pub fn finish(self) -> Result<PreparedHeightfield, Error> {
+        let prepared = self.build.finish().map_err(|_| Error::InvalidInput)?;
+        crate::work::add(
+            crate::work::Counter::HeightfieldPreparations,
+            prepared.preparation().triangles_prepared,
+        );
+        Ok(PreparedHeightfield {
+            terrain: Terrain {
+                prepared: Some(std::sync::Arc::new(prepared)),
+                #[cfg(feature = "checkpoints")]
+                fingerprint: self.fingerprint,
+            },
+            centre: self.centre,
+            half_extents: self.half_extents,
+        })
+    }
 }
 
 /// A heightfield prepared once ([`Self::new`], its grid and acceleration build) and admitted
@@ -106,21 +141,17 @@ pub(super) fn prepare(desc: &HeightfieldDesc) -> Result<(Terrain, V, V), Error> 
 /// meshes are. Clones and admissions share the immutable prepared terrain through an `Arc`.
 #[derive(Clone, Debug)]
 pub struct PreparedHeightfield {
-    terrain: Terrain,
-    centre: V,
-    half_extents: V,
+    pub(super) terrain: Terrain,
+    pub(super) centre: V,
+    pub(super) half_extents: V,
 }
 
 impl PreparedHeightfield {
     /// Prepares a description's geometry (same validation as [`World::add_heightfield`]). The
     /// description's material is ignored here; admission takes the body's material.
+    /// [`HeightfieldPreparation`] does it in parts.
     pub fn new(desc: &HeightfieldDesc) -> Result<Self, Error> {
-        let (terrain, centre, half_extents) = prepare(desc)?;
-        Ok(Self {
-            terrain,
-            centre,
-            half_extents,
-        })
+        HeightfieldPreparation::new(desc)?.finish()
     }
 }
 

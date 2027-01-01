@@ -128,6 +128,8 @@ When to pick which:
 `PreparedHeightfield::new(&desc)` with `World::add_prepared_heightfield(&prepared, material, key)`
 prepares one terrain once for several worlds (whatever their configuration), as prepared hulls
 and meshes do, with results identical to `add_heightfield`; admissions share the prepared grid.
+`HeightfieldPreparation::new(&desc)` with `advance(cells)` and `finish()` prepares the same terrain
+some cells per call, for a caller that may not stop for the whole grid.
 Removing a heightfield body releases the world's reference to its prepared terrain, as removing a
 mesh chunk or hull does, so streaming terrain chunks in and out keeps the heap bounded (#614); its
 `TerrainId` slot stays for checkpoints.

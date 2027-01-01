@@ -344,15 +344,15 @@ impl Checkpoint {
             self.heightfields.iter().zip(heightfields).enumerate()
         {
             let mismatch = CheckpointError::TerrainMismatch { index };
-            let (prepared, centre, half) = terrain::prepare(desc).map_err(|_| mismatch)?;
+            let prepared = terrain::PreparedHeightfield::new(desc).map_err(|_| mismatch)?;
             let body = self.surface_body(self.surface_bodies.terrains[index].1);
-            if prepared.fingerprint != fingerprint
-                || body.position != centre
-                || body.shape.half_extents() != half
+            if prepared.terrain.fingerprint != fingerprint
+                || body.position != prepared.centre
+                || body.shape.half_extents() != prepared.half_extents
             {
                 return Err(mismatch);
             }
-            terrains[slot as usize] = prepared;
+            terrains[slot as usize] = prepared.terrain;
         }
         let mut hulls = vec![None; self.hulls.len()];
         for &(slot, index) in &self.surface_bodies.hulls {
