@@ -47,7 +47,7 @@ dependencies = [
 [[package]]
 name = "bvh-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#7fa42bb69a1b8b17db7d591723b328f4f5f65c6b"
 dependencies = [
  "spatial-kernels",
 ]
@@ -159,7 +159,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "geometry-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#7fa42bb69a1b8b17db7d591723b328f4f5f65c6b"
 dependencies = [
  "spatial-kernels",
 ]
@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "spatial-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#7fa42bb69a1b8b17db7d591723b328f4f5f65c6b"
 
 [[package]]
 name = "stable_deref_trait"
